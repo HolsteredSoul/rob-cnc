@@ -559,7 +559,8 @@ function loadGameScripts(sandbox, { includeMain = false } = {}) {
   const re = /<script\s+src="([^"]+)"/g;
   let match;
   while ((match = re.exec(html))) {
-    scripts.push(match[1]);
+    // Release versions in the URL invalidate browser caches on GitHub Pages.
+    scripts.push(match[1].split('?')[0]);
   }
   if (scripts.length === 0) {
     throw new Error('index.html has no <script src> tags');
