@@ -1,5 +1,6 @@
 node.msi
 node_modules/
+__pycache__/
 .playwright-mcp/
 .claude/
 tests/_scratch/

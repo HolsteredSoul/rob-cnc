@@ -810,6 +810,151 @@ function run() {
     results.push('PASS ladder T4 harass + T6 air flags');
   }
 
+  {
+    const ctx = makeCtx(g);
+    const em = ctx.entityManager;
+    const squad = [0,1,2,3].map(i => em.spawnUnit('machine_gunner','player',12,12+i*3));
+    em.formation = 'line';
+    em.issueMoveOrders(squad,45,16.5,ctx.pathfinding);
+    assert(squad.every(u => u.destX === 45) && new Set(squad.map(u => u.destZ)).size === 4,
+      'line not perpendicular to march');
+    em.formation = 'column';
+    em.issueMoveOrders(squad,45,16.5,ctx.pathfinding);
+    assert(squad.every(u => u.destZ === 16.5) && new Set(squad.map(u => u.destX)).size === 4,
+      'column not aligned to march');
+    results.push('PASS directional line and column orders');
+  }
+  {
+    const ctx = makeCtx(g);
+    const em = ctx.entityManager;
+    const runner = em.spawnUnit('machine_gunner','player',10,10);
+    const foe = em.spawnUnit('engineer','enemy',26,10);
+    runner.attackMoveTo(54,10,ctx.pathfinding);
+    tick(ctx, 12);
+    assert(!foe.isAlive && Math.hypot(runner.position.x-54, runner.position.z-10) < 1,
+      'attack-move did not resume route after pursuit');
+    results.push('PASS attack-move resumes original route after pursuit');
+  }
+  // --- Field operations use real production, orders, fog and mission reloads ---
+  {
+    const ctx = makeCtx(g);
+    ctx.playerTeam = 'red';
+    ctx.mapSeed = 281;
+    ctx.missionManager.loadMission(1, 'medium');
+    const em = ctx.entityManager;
+    const field = em.field;
+    const player = em.getPlayerUnits()[0];
+    const enemy = em.getEnemyUnits()[0];
+    assert(player.speed > player.spec.speed && player.hp === player.spec.hp, 'red ground speed missing');
+    assert(enemy.baseHp > enemy.spec.hp && enemy.hp === enemy.maxHp, 'blue bonus missing on enemy');
+    const original = enemy.maxHp;
+    enemy.kills = g.VET_THRESHOLDS[0];
+    enemy.applyVeterancy();
+    assert(enemy.maxHp > original, 'promotion overwrote faction HP');
+    const air = em.spawnUnit('helicopter', 'player', 44, 48);
+    assert(air.speed === air.spec.speed && air.hp === air.spec.hp, 'ground bonus applied to aircraft');
+    const layout = field.sites.map(s => [s.type,s.x,s.z]).join('|');
+    const grid = ctx.terrain.grid.join('');
+    for (const site of field.sites) {
+      assert(!ctx.terrain.isBlocked(site.x,site.z), 'outpost blocked by procedural scenery');
+      const p = ctx.terrain.worldToGrid(site.x,site.z);
+      assert(ctx.terrain.overlapsSite(p.gx,p.gz,{w:1,h:1}), 'outpost allows construction inside ring');
+    }
+    ctx.missionManager.loadMission(1, 'medium');
+    assert(ctx.terrain.grid.join('') === grid && em.field.sites.map(s => [s.type,s.x,s.z]).join('|') === layout,
+      'retry changed terrain layout');
+    assert(!field.roots.parent && field.roots.userData.__resourcesDisposed, 'old beacons leaked');
+    ctx.mapSeed++;
+    ctx.missionManager.loadMission(1, 'medium');
+    assert(ctx.terrain.grid.join('') !== grid, 'shuffle failed to change terrain');
+    results.push('PASS faction bonuses, seeded map retry, protected outposts and disposal');
+  }
+  {
+    const ctx = makeCtx(g);
+    ctx.missionManager.loadMission(0, 'easy');
+    const em = ctx.entityManager;
+    const field = em.field;
+    const [depot, shop, relay] = field.sites;
+    const squad = em.getPlayerUnits();
+    em.issueMoveOrders(squad, depot.x, depot.z, ctx.pathfinding, {attackMove:true});
+    tick(ctx, 12);
+    assert(depot.owner === 'player' && field.stats.captures === 1, 'ordered squad failed to secure depot');
+    const funds = ctx.economy.credits.player, cp = field.points;
+    tick(ctx, 2);
+    assert(Math.abs(ctx.economy.credits.player - funds - 24) < .01 && field.points >= cp+1.99,
+      'owned depot missing income or charge');
+    const intruder = em.spawnUnit('engineer','enemy',depot.x,depot.z);
+    const balance = ctx.economy.credits.player;
+    field.update(2);
+    assert(depot.contested && !depot.progress && balance === ctx.economy.credits.player, 'contested benefit active');
+    squad.forEach(u => u.position.set(shop.x,0,shop.z));
+    field.update(6);
+    assert(depot.owner === null && shop.owner === 'player', 'neutralization and capture stages conflated');
+    squad[0].takeDamage(50);
+    const damaged = squad[0].hp;
+    field.update(6);
+    assert(depot.owner === 'enemy' && squad[0].hp > damaged && squad[0].hp <= squad[0].maxHp, 'workshop or recapture failed');
+    intruder.position.set(relay.x,0,relay.z);
+    field.update(6);
+    ctx.economy.update(0,em,null);
+    assert(field.bonusPower('enemy') === 80 && field.bonusPower('player') === 0, 'relay power on wrong team');
+    const power = ctx.economy.power.enemy.produced;
+    const flyer = em.spawnUnit('helicopter','player',relay.x,relay.z);
+    em.spawnUnit('harvester','player',relay.x,relay.z);
+    field.update(1);
+    assert(!relay.contested && flyer.hp === flyer.maxHp, 'air or harvester contested site');
+    squad[0].position.set(relay.x,0,relay.z);
+    field.update(.1);
+    ctx.economy.update(0,em,null);
+    assert(ctx.economy.power.enemy.produced === power-80, 'contested relay still contributing power');
+    results.push('PASS outpost control, contested income, neutralization, healing and relay power');
+  }
+  {
+    const ctx = makeCtx(g);
+    ctx.missionManager.loadMission(2, 'hard');
+    const em = ctx.entityManager, field = em.field;
+    ctx.missionActive = true;
+    ctx.renderer.targetPos = { x: 135, z: 125 };
+    ctx.fogOfWar = new g.FogOfWar(ctx.scene);
+    ctx.paused = true;
+    assert(!field.useSupport('scan') && field.points === 30, 'pause allowed spending');
+    ctx.paused = false;
+    assert(!field.useSupport('drop') && field.useSupport('scan') && field.points === 0, 'scan price or airlift gate');
+    ctx.fogOfWar.update([],[],false,field);
+    assert(ctx.fogOfWar.isVisible(135,125), 'scan failed to reveal remote terrain');
+    field.update(14);
+    ctx.fogOfWar.update([],[],false,field);
+    assert(!ctx.fogOfWar.isVisible(135,125) && ctx.fogOfWar.isExplored(135,125), 'scan did not expire to explored');
+    const count = em.getPlayerUnits().length;
+    field.points = 80;
+    assert(field.useSupport('drop') && field.points === 5, 'airlift denied or price wrong');
+    field.update(3);
+    assert(em.getPlayerUnits().length === count, 'airlift arrived too early');
+    field.update(1);
+    assert(em.getPlayerUnits().length === count+2 && !field.drop, 'airlift failed to land');
+    const site = field.sites[0];
+    site.owner = 'player';
+    ctx.renderer.targetPos = site;
+    field.points = 75;
+    assert(field.useSupport('drop') && field.drop.zone === site, 'airlift failed to pick nearby outpost');
+    site.owner = 'enemy';
+    field.update(4);
+    assert(field.points >= 75 && em.getPlayerUnits().length === count+2, 'lost landing zone should refund airlift');
+    field.useSupport('scan');
+    let ringDisposals = 0;
+    field.scan.ring.geometry.addEventListener('dispose', () => ringDisposals++);
+    ctx.missionManager.loadMission(1,'easy');
+    assert(ringDisposals === 1 && !em.field.scan && em.field.points === 30, 'retry retained scan');
+    results.push('PASS recon expiry, airlift timing, landing denial, pause and reset');
+  }
+  {
+    const ctx = makeCtx(g);
+    ctx.missionManager.loadMission(1, 'medium');
+    tick(ctx, 49);
+    assert(ctx.entityManager.field.sites.some(s => s.owner === 'enemy'), 'AI patrol failed to secure a site');
+    results.push('PASS AI patrol reaches and captures an outpost');
+  }
+
   // --- T1 Easy compressed playthrough: tutorial eco then HQ kill ---
   {
     const ctx = makeCtx(g);

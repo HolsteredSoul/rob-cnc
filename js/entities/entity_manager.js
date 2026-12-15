@@ -12,6 +12,7 @@ class EntityManager {
 
     this.selectedUnits = [];
     this.selectedBuilding = null;
+    this.formation = 'box';
     this.controlGroups = {}; // Hotkey groups 1-9
     this.alertX = 0;
     this.alertZ = 0;
@@ -33,6 +34,8 @@ class EntityManager {
     this.selectedUnits = [];
     this.selectedBuilding = null;
     this.controlGroups = {};
+    this.formation = 'box';
+    this.alertTime = -999;
   }
 
   removeSceneRoots(roots) {
@@ -46,6 +49,13 @@ class EntityManager {
 
   spawnUnit(type, faction, x, z) {
     const unit = new Unit(type, faction, x, z, this.scene);
+    // Apply to mission spawns, production and airlifts without altering the
+    // shared unit specs. Promotions build on the faction's starting HP.
+    if (this.playerTeam && !unit.isAir) {
+      const blue = (this.playerTeam === 'blue') === (faction === 'player');
+      if (blue) unit.hp = unit.maxHp = unit.baseHp = Math.round(unit.spec.hp * 1.15);
+      else unit.speed *= 1.15;
+    }
     this.units.push(unit);
     return unit;
   }
@@ -74,11 +84,12 @@ class EntityManager {
     for (let i = this.units.length - 1; i >= 0; i--) {
       const u = this.units[i];
       if (!u.isAlive) {
+        if (this.field && u.hp <= 0) this.field.stats[u.faction === 'player' ? 'losses' : 'destroyed']++;
         // Explode on death
-        if (gameContext.projectileManager) {
+        if (!u.departed && gameContext.projectileManager) {
           gameContext.projectileManager.explodeAt(u.position, u.isVehicle, u.isVehicle ? 1.5 : 0.8);
         }
-        if (gameContext.soundFX && u.isAudibleToPlayer(gameContext)) {
+        if (!u.departed && gameContext.soundFX && u.isAudibleToPlayer(gameContext)) {
           gameContext.soundFX.playExplosion(u.isVehicle);
         }
         this.removeSceneRoots([u.mesh, u.healthBar, u.cargoBar]);
@@ -133,18 +144,21 @@ class EntityManager {
     this.applyUnitSeparation(delta);
   }
 
-  formationSlots(count, cx, cz, spacing) {
+  formationSlots(count, cx, cz, spacing, formation = 'box', angle = 0) {
     const slots = [];
     if (count <= 0) return slots;
     if (count === 1) return [{ x: cx, z: cz }];
-    const cols = Math.ceil(Math.sqrt(count));
+    const cols = formation === 'line' ? Math.min(count, 8)
+      : formation === 'column' ? Math.ceil(count / 8) : Math.ceil(Math.sqrt(count));
     const rows = Math.ceil(count / cols);
-    const originX = -((cols - 1) * spacing) / 2;
     const originZ = -((rows - 1) * spacing) / 2;
+    const sin = Math.sin(angle), cos = Math.cos(angle);
     let n = 0;
     for (let r = 0; r < rows && n < count; r++) {
+      const originX = -((Math.min(cols, count - n) - 1) * spacing) / 2;
       for (let c = 0; c < cols && n < count; c++) {
-        slots.push({ x: cx + originX + c * spacing, z: cz + originZ + r * spacing });
+        const x = originX + c * spacing, z = originZ + r * spacing;
+        slots.push({ x: cx + x*cos + z*sin, z: cz + z*cos - x*sin });
         n++;
       }
     }
@@ -170,9 +184,23 @@ class EntityManager {
     const live = (units || []).filter((u) => u && u.isAlive);
     if (!live.length) return;
     const spacing = live.some((u) => u.isVehicle) ? 3.2 : 2.5;
-    const slots = this.formationSlots(live.length, destX, destZ, spacing);
+    const formation = live[0].faction === 'player' ? this.formation : 'box';
+    let angle = 0;
+    if (formation !== 'box') {
+      const dx = live.reduce((sum,u) => sum + destX - u.position.x, 0);
+      const dz = live.reduce((sum,u) => sum + destZ - u.position.z, 0);
+      angle = Math.atan2(dx, dz);
+      // Preserve lateral order on lines and front-to-back order in columns.
+      const project = formation === 'line'
+        ? u => u.position.x * Math.cos(angle) - u.position.z * Math.sin(angle)
+        : u => u.position.x * Math.sin(angle) + u.position.z * Math.cos(angle);
+      live.sort((a,b) => project(a) - project(b));
+    }
+    const slots = this.formationSlots(live.length, destX, destZ, spacing, formation, angle);
     live.forEach((u, i) => {
       const raw = slots[i] || { x: destX, z: destZ };
+      raw.x = Math.max(1, Math.min(this.terrain.worldWidth - 1, raw.x));
+      raw.z = Math.max(1, Math.min(this.terrain.worldHeight - 1, raw.z));
       const slot = u.isAir ? raw : this.resolveWalkableSlot(raw.x, raw.z, pathfinding, destX, destZ);
       if (attackMove && typeof u.attackMoveTo === 'function') u.attackMoveTo(slot.x, slot.z, pathfinding);
       else u.moveTo(slot.x, slot.z, pathfinding);

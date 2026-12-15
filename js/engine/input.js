@@ -68,7 +68,7 @@ class InputManager {
 
   isHudTarget(el) {
     if (!el || !el.closest) return false;
-    return !!el.closest('#sidebar, #top-tactical-bar, #selection-card, #mission-objective-bar, .modal-overlay, #pointer-lock-hint, button, .build-card, .build-tab, .cmd-mode-btn, #mobile-controls, #mobile-more, #placement-controls, #rotate-prompt, #command-feedback');
+    return !!el.closest('#sidebar, #top-tactical-bar, #selection-card, #mission-objective-bar, #field-controls, .modal-overlay, #pointer-lock-hint, button, .build-card, .build-tab, .cmd-mode-btn, #mobile-controls, #mobile-more, #placement-controls, #rotate-prompt, #command-feedback');
   }
 
   hitUiAt(x, y) {
@@ -293,6 +293,20 @@ class InputManager {
       r.seedVirtualCursor(e.clientX, e.clientY);
     }
     const pt0 = this.getPointer(e);
+    const ui = r.pointerLocked ? this.hitUiAt(pt0.x, pt0.y) : e.target;
+    if (ui?.closest?.('#minimap-canvas') && !this.placementBuildingType) {
+      const destination = this.ctx.minimap.worldFromClient(pt0.x, pt0.y);
+      if (destination && entityManager.selectedUnits.length) {
+        this.issueOrderAt(destination, { forceAttackMove: !!e.shiftKey || this.commandMode === 'attackmove', map: true });
+        this.setCommandMode('normal');
+      }
+      return;
+    }
+    const site = ui?.closest?.('[data-site]');
+    if (site) {
+      this.ctx.fieldHUD.sendToSite(Number(site.dataset.site));
+      return;
+    }
     if (r && r.pointerLocked) {
       if (this.hitUiAt(pt0.x, pt0.y)) return;
     } else if (this.isHudTarget(e.target)) {
@@ -325,9 +339,9 @@ class InputManager {
     const { entityManager, pathfinding, terrain, soundFX, missionManager } = this.ctx;
     // Enemy inspection must never allow commanding the opposing army.
     if (entityManager.selectedUnits.some(u => u.faction !== 'player')) return;
-    if (options.forceAttackMove) {
-      entityManager.issueMoveOrders(entityManager.selectedUnits, worldPos.x, worldPos.z, pathfinding, { attackMove: true });
-      this.spawnGroundPip(worldPos.x, worldPos.z, 0xff5555, 0.7);
+    if (options.forceAttackMove || options.map) {
+      entityManager.issueMoveOrders(entityManager.selectedUnits, worldPos.x, worldPos.z, pathfinding, { attackMove: !!options.forceAttackMove });
+      this.spawnGroundPip(worldPos.x, worldPos.z, options.forceAttackMove ? 0xff5555 : 0x33ff66, 0.7);
       if (soundFX) soundFX.playOrder();
       if (missionManager && entityManager.selectedUnits.length) missionManager.playerHasMovedUnits = true;
       return;
@@ -658,7 +672,7 @@ class InputManager {
         if (u.type === 'harvester' && u.harvesterState === 'IDLE' && !u.waypoints.length) em.toggleSelectUnit(u);
         return;
       }
-      if (u.type === 'harvester' || u.type === 'engineer' || !u.spec.damage) return;
+      if (u.type === 'harvester' || u.type === 'engineer' || u.type === 'harrier_jet' || !u.spec.damage) return;
       const p = this.ctx.renderer.worldToScreen(u.position);
       if (kind === 'all' || (p.visible && p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom)) em.toggleSelectUnit(u);
     });
@@ -787,6 +801,7 @@ class InputManager {
 
   checkPlacementValidity(gx, gz, footprint) {
     const { terrain, entityManager } = this.ctx;
+    if (terrain.overlapsSite?.(gx, gz, footprint)) return false;
 
     // Check bounds and collision
     for (let dz = 0; dz < footprint.h; dz++) {
@@ -917,6 +932,8 @@ class InputManager {
         if (hasCombat) return 'attack';
       }
       if (hasHarvester && onOre) return 'harvest';
+      if (entityManager.field?.sites.some(s => s.owner !== 'player' &&
+          Math.hypot(s.x-worldPos.x, s.z-worldPos.z) < 8) && units.some(u => !u.isAir && u.type !== 'harvester')) return 'capture';
       if (hasHarvester && this.findFriendlyRefineryNear(worldPos.x, worldPos.z)) return 'return';
       if (friend instanceof Unit && !units.includes(friend) && hasCombat) return 'follow';
       return 'move';
@@ -945,6 +962,11 @@ class InputManager {
 
   executeAirstrikeAtMouse(clientX, clientY) {
     if (this.ctx.paused) return;
+    const field = this.ctx.entityManager.field;
+    if (field?.strikeCooldown > 0) {
+      this.setCommandMode('normal');
+      return;
+    }
     if (typeof isPlayerRadarOperational === 'function'
       ? !isPlayerRadarOperational(this.ctx)
       : !this.ctx.entityManager.getPlayerBuildings().some((b) => b.type === 'radar_facility' && b.isAlive && !b.isBuilding)) {
@@ -955,11 +977,15 @@ class InputManager {
     const worldPos = this.ctx.renderer.getGroundIntersection(clientX, clientY);
     if (!worldPos) return;
 
-    // Spawn a high-speed Harrier Jet from edge of map
-    const spawnX = Math.max(10, worldPos.x - 60);
+    if (worldPos.x < 0 || worldPos.x > this.ctx.terrain.worldWidth ||
+        worldPos.z < 0 || worldPos.z > this.ctx.terrain.worldHeight) return;
+    const spawnX = worldPos.x - 60;
     const spawnZ = worldPos.z;
 
     const jet = this.ctx.entityManager.spawnUnit('harrier_jet', 'player', spawnX, spawnZ);
+    jet.strikeX = worldPos.x;
+    if (field) field.strikeCooldown = 45;
+    this.spawnGroundPip(worldPos.x, worldPos.z, 0xff8c42, 3);
     jet.mesh.rotation.y = Math.PI / 2; // Fly east toward target
 
     if (this.ctx.soundFX) {
@@ -972,6 +998,7 @@ class InputManager {
   // Hotkeys
   onKeyDown(e) {
     const key = e.key.toLowerCase();
+    if (!this.ctx.missionActive) return;
     // Let focused controls consume their own keyboard interaction. This keeps
     // build-card Enter/Space and text controls from also panning or issuing orders.
     if (this.isHudTarget(e.target) && key !== 'escape') return;
@@ -998,6 +1025,8 @@ class InputManager {
     }
 
     if (this.ctx.paused && !['h', 'escape'].includes(key)) return;
+    if (key === 'q' && !e.repeat && !e.ctrlKey && !e.metaKey) this.quickSelect('all');
+    if (key === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey) this.ctx.fieldHUD?.cycleFormation();
 
     // 'R' Return selected harvesters to the nearest refinery
     if (key === 'r') {

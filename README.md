@@ -1,6 +1,6 @@
 # Operation Vanguard
 
-A browser Command & Conquer–style RTS: harvest ore, keep the power grid up, build from the sidebar, and destroy the enemy command center.
+Build a base, mine ore and take control of three contested outposts in a browser RTS. Destroy the enemy command center in Foothold and Canyon Clash. In Air Superiority, every enemy structure must go.
 
 **Fastest way to play (no install):** [holsteredsoul.github.io/rob-cnc](https://holsteredsoul.github.io/rob-cnc/)
 
@@ -85,12 +85,37 @@ Then open [http://127.0.0.1:8000/index.html](http://127.0.0.1:8000/index.html)
 
 ---
 
+## Field operations
+
+Pick **Blue Force** for 15% more ground unit health or **Red Force** for 15% more ground speed. Your opponent gets the other bonus. The choice affects harvesters too.
+
+Start with map **0000** or shuffle the terrain. Type the same four digits on the same mission to replay a layout. The code controls the outposts, obstacles and landscape. AI decisions can still vary. Retry keeps your map and difficulty. Best victory times are saved in this browser by mission and difficulty, across map codes.
+
+Try this opening in Foothold on map 0000. Press **Q**, then **Send squad to A**. Place a power plant while your troops take the depot. Build a refinery near the gold crystals and decide whether to defend the depot or send troops to the workshop.
+
+| Outpost | Benefit while held |
+| --- | --- |
+| Depot | Earn $12 per second |
+| Workshop | Restore 4% of maximum health per second to friendly ground units in the ring |
+| Relay | Add 80 MW to the power grid |
+
+Keep ground troops in a ring for eight seconds. A second soldier or an engineer speeds up capture. Three soldiers take four seconds. Taking an occupied site requires a neutralization stage first. Opposing troops in the same ring suspend capture and benefits. Aircraft and harvesters cannot claim sites. All sites are optional.
+
+Command points recharge at 0.4 per second plus 0.6 per secured outpost. Each powered Energy Storage building adds 0.2 per second and 25 capacity, up to two buildings. **Scan** costs 30 points and reveals the camera area for 14 seconds. **Airlift** costs 75 points and delivers two infantry after four seconds at the nearest secure outpost or HQ. An unsafe landing refunds the cost. A powered radar also enables one airstrike pass every 45 seconds.
+
+Additional barracks and factories can train in parallel. New orders go to the producer with the shortest remaining workload. Cancelling one unit refunds queued work before interrupting an active job.
+
 ## Controls
 
 | Action | Input |
 | --- | --- |
 | Select | Left-click or drag a box |
 | Move / attack | Right-click |
+| Select all combat units | Q |
+| Cycle box, line and column for the next move | F |
+| View an outpost / send a selected squad | Click / right-click its letter in the operations panel |
+| Attack-move | Shift + right-click on the field or minimap |
+| Move on the minimap | Right-click |
 | Build | Sidebar cards, then click the map |
 | Camera | W/A/D / arrow keys, screen-edge pan, minimap, mouse wheel zoom |
 | Stop units | `S` |
@@ -102,7 +127,9 @@ Then open [http://127.0.0.1:8000/index.html](http://127.0.0.1:8000/index.html)
 
 Play in landscape. Tap a friendly unit to select it, then tap clear ground to move or a visible enemy to attack. Drag with one finger to pan; pinch with two fingers to zoom. **Select Area** makes the next drag select a squad instead. **More** contains army shortcuts, three Assign/Recall groups, stances, Escort, Rally, Return cargo, Repair, Sell, and Airstrike.
 
-**Build** opens a scrollable drawer. Tap **Info** for costs and prerequisites, including on locked cards. Tap a structure card, tap the battlefield to preview, then **Place** or **Cancel**. Drag the preview to adjust it; use two fingers to navigate during placement. Unit cards train one unit per tap; **Cancel one** cancels production. Selling asks for confirmation.
+**Ops** opens the outpost and support controls. Tap a letter to focus the camera. Tap **Select army**, then **Send squad**. Choose a formation from **More**.
+
+**Build** opens a scrollable drawer. Tap **Info** for costs and prerequisites, including on locked cards. Tap a structure card, tap the battlefield to preview, then **Place** or **Cancel**. Drag the preview to adjust it. Use two fingers to navigate during placement. Unit cards train one unit per tap. **Cancel one** cancels production. Selling asks for confirmation.
 
 **Pause / Resume** and **1× / 0.5×** are available on desktop and mobile. Menus, switching away from the browser, and portrait rotation pause gameplay. Tap Resume when ready; selection and camera inspection remain available while paused. Spending and gameplay commands require Resume. Mobile uses reduced resolution and disables shadows. Production and repair remain manual.
 
@@ -121,7 +148,10 @@ npm test
 npm run test:scripts
 npm run test:resources
 npm run test:mobile
+npm run test:launch
 ```
+
+The launch test uses Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running it.
 
 ---
 

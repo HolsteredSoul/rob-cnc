@@ -726,6 +726,9 @@ class Building {
         }
 
         this.currentProduction = null;
+        if (this.faction === 'player' && !newUnit.isVehicle && !newUnit.isAir && gameContext.entityManager.field) {
+          gameContext.entityManager.field.stats.trained++;
+        }
         this.productionProgress = 0;
       }
     }

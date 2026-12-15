@@ -29,7 +29,7 @@ const TechTree = {
     light_tracks: ['war_factory'],
     '4x4_gunner': ['war_factory'],
     battle_tank: ['war_factory'],
-    harvester: ['ore_refinery'],
+    harvester: ['ore_refinery', 'war_factory'],
     laser_colossus: ['war_factory', 'radar_facility'],
     helicopter: ['war_factory', 'radar_facility'],
     harrier_jet: ['radar_facility']

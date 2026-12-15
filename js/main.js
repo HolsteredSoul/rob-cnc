@@ -89,6 +89,8 @@ window.addEventListener('DOMContentLoaded', () => {
     if (gameContext.hud) {
       gameContext.hud.closeTouchPanels();
       gameContext.hud.cancelSell();
+      gameContext.hud.activeTab = 'structures';
+      document.querySelectorAll('.build-tab').forEach(tab => tab.classList.toggle('active', tab.dataset.tab === 'structures'));
     }
   };
   window.addEventListener('resize', gameContext.updateOrientation);
@@ -122,32 +124,12 @@ window.addEventListener('DOMContentLoaded', () => {
   const lobbyEl      = document.getElementById('modal-lobby');
   const deployBtn    = document.getElementById('btn-deploy-forces');
 
-  // Team card selection
-  document.querySelectorAll('.team-card').forEach(card => {
-    card.addEventListener('click', () => {
-      document.querySelectorAll('.team-card').forEach(c => c.classList.remove('selected'));
-      card.classList.add('selected');
-      gameContext.playerTeam = card.dataset.team; // 'blue' or 'red'
-      if (gameContext.soundFX) gameContext.soundFX.playClick();
-    });
-  });
-
-  // Mission & difficulty selection in lobby
-  document.querySelectorAll('#modal-lobby .mission-card').forEach(card => {
-    card.addEventListener('click', () => {
-      document.querySelectorAll('#modal-lobby .mission-card').forEach(c => c.classList.remove('selected'));
-      card.classList.add('selected');
-      if (gameContext.soundFX) gameContext.soundFX.playClick();
-    });
-  });
-
-  document.querySelectorAll('#modal-lobby .diff-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#modal-lobby .diff-btn').forEach(b => b.classList.remove('selected'));
-      btn.classList.add('selected');
-      if (gameContext.soundFX) gameContext.soundFX.playClick();
-    });
-  });
+  const fieldHUD = new FieldHUD(gameContext);
+  gameContext.fieldHUD = fieldHUD;
+  fieldHUD.initLobby(lobbyEl);
+  // Keep deployment controls out of the battlefield's keyboard focus order.
+  const game = document.getElementById('game-container');
+  game.inert = true;
 
   // DEPLOY FORCES button
   deployBtn.addEventListener('click', () => {
@@ -173,6 +155,7 @@ window.addEventListener('DOMContentLoaded', () => {
       // Close lobby immediately
       lobbyEl.classList.add('hidden');
       lobbyEl.style.display = 'none';
+      game.inert = false;
 
       // Load mission and start game simulation
       missionManager.loadMission(missionIdx, difficulty);
@@ -182,36 +165,35 @@ window.addEventListener('DOMContentLoaded', () => {
       renderer.onResize();
       renderer.setPlayCapture(true);
 
-      if (gameContext.soundFX) {
-        gameContext.soundFX.speak('Battlefield control established');
-      }
-
       console.log(`[CNC RTS]: Deployed as ${gameContext.playerTeam.toUpperCase()} team on mission ${missionIdx} (${difficulty})`);
     } catch (err) {
       console.error('[CNC RTS]: Error deploying forces:', err);
-      // Ensure modal is hidden even if non-fatal error occurs
-      lobbyEl.classList.add('hidden');
-      lobbyEl.style.display = 'none';
-      gameContext.missionActive = true;
-      gameContext.updateOrientation();
-      renderer.setPlayCapture(true);
+      gameContext.missionActive = false;
+      game.inert = true;
+      fieldHUD.refreshLobby();
+      lobbyEl.classList.remove('hidden');
+      lobbyEl.style.display = 'flex';
+      document.getElementById('mission-brief').textContent = 'Deployment failed. Reload the game and try again.';
     }
   });
+
+  function returnToLobby(modal) {
+    modal.classList.add('hidden');
+    modal.style.display = 'none';
+    game.inert = true;
+    fieldHUD.refreshLobby();
+    lobbyEl.classList.remove('hidden');
+    lobbyEl.style.display = 'flex';
+    gameContext.missionActive = false;
+    gameContext.updateOrientation();
+    renderer.setPlayCapture(false);
+  }
 
   // Back to lobby from in-game menu
   const backToLobbyBtn = document.getElementById('btn-back-to-lobby');
   if (backToLobbyBtn) {
     backToLobbyBtn.addEventListener('click', () => {
-      const menuModal = document.getElementById('modal-mission-select');
-      if (menuModal) {
-        menuModal.classList.add('hidden');
-        menuModal.style.display = 'none';
-      }
-      lobbyEl.classList.remove('hidden');
-      lobbyEl.style.display = 'flex';
-      gameContext.missionActive = false;
-      gameContext.updateOrientation();
-      renderer.setPlayCapture(false);
+      returnToLobby(document.getElementById('modal-mission-select'));
     });
   }
 
@@ -219,32 +201,14 @@ window.addEventListener('DOMContentLoaded', () => {
   const victoryLobbyBtn = document.getElementById('btn-victory-lobby');
   if (victoryLobbyBtn) {
     victoryLobbyBtn.addEventListener('click', () => {
-      const victoryModal = document.getElementById('modal-victory');
-      if (victoryModal) {
-        victoryModal.classList.add('hidden');
-        victoryModal.style.display = 'none';
-      }
-      lobbyEl.classList.remove('hidden');
-      lobbyEl.style.display = 'flex';
-      gameContext.missionActive = false;
-      gameContext.updateOrientation();
-      renderer.setPlayCapture(false);
+      returnToLobby(document.getElementById('modal-victory'));
     });
   }
 
   const defeatLobbyBtn = document.getElementById('btn-defeat-lobby');
   if (defeatLobbyBtn) {
     defeatLobbyBtn.addEventListener('click', () => {
-      const defeatModal = document.getElementById('modal-defeat');
-      if (defeatModal) {
-        defeatModal.classList.add('hidden');
-        defeatModal.style.display = 'none';
-      }
-      lobbyEl.classList.remove('hidden');
-      lobbyEl.style.display = 'flex';
-      gameContext.missionActive = false;
-      gameContext.updateOrientation();
-      renderer.setPlayCapture(false);
+      returnToLobby(document.getElementById('modal-defeat'));
     });
   }
 
@@ -269,7 +233,6 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Only run simulation when a mission is active
     if (!gameContext.missionActive) {
-      renderer.render();
       return;
     }
 
@@ -285,6 +248,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!gameContext.paused) {
       // 2. Ore Crystals Regrowth
       terrain.updateOreRegeneration(delta);
+      terrain.updateWeather(delta, renderer.targetPos);
 
       // 3. Fog of War Line-of-Sight
       const hasPoweredRadar = typeof isPlayerRadarOperational === 'function'
@@ -293,7 +257,7 @@ window.addEventListener('DOMContentLoaded', () => {
       fogOfWar.update(
         entityManager.getPlayerUnits(),
         entityManager.getPlayerBuildings(),
-        hasPoweredRadar
+        hasPoweredRadar, missionManager.field
       );
 
       // 4. Units & Buildings Simulation
@@ -314,13 +278,14 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // 9. Minimap & Radar Display
     minimapElapsed += frameDelta;
-    if (!renderer.mobileGraphics || minimapElapsed >= 0.15) {
+    if (minimapElapsed >= (renderer.mobileGraphics ? 0.15 : 0.075)) {
       minimap.update();
       minimapElapsed = 0;
     }
 
     // 10. HUD Sidebar & Build Queues
     hud.update(frameDelta);
+    fieldHUD.update();
 
     // 11. World-space command markers (move pips / attack brackets)
     if (inputManager.update) inputManager.update(frameDelta);

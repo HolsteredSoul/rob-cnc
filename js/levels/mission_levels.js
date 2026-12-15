@@ -8,7 +8,9 @@ const MISSIONS = [
     title: 'Mission 1: Operation Foothold (Tutorial)',
     biome: 'temperate',
     difficulty: 'easy',
-    briefing: 'Welcome Commander! Establish a forward operations base in Sector 4. Scout the surrounding terrain, construct a Power Plant and Ore Refinery, train reinforcements, and eliminate the insurgent outpost to the north.',
+    name: 'Operation Foothold',
+    briefing: 'Build your first base in the valley. Secure the nearest outpost, then push southeast and destroy the enemy command center.',
+    outposts: [[74, 58], [83, 104], [125, 88]],
     startingCredits: 3000,
     playerStart: { x: 45, z: 45 },
     enemyStart: { x: 155, z: 155 },
@@ -42,32 +44,32 @@ const MISSIONS = [
     tutorialSteps: [
       {
         id: 'move_units',
-        instruction: 'SELECT & MOVE: Left-click drag to select your infantry, then right-click on the ground to move them forward.',
+        instruction: 'SELECT & MOVE • Drag a box around your infantry or press Q. Right-click inside ring A to capture the outpost.',
         check: (ctx) => ctx.playerHasMovedUnits
       },
       {
         id: 'build_power',
-        instruction: 'POWER GRID: Click [STRUCTURES] tab on the right sidebar, click "Power Plant", and place it near your base.',
-        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'power_plant')
+        instruction: 'POWER GRID • Choose Power Plant under Struct. Place it near HQ and wait for construction to finish.',
+        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'power_plant' && !b.isBuilding)
       },
       {
         id: 'build_refinery',
-        instruction: 'ECONOMY: Build an "Ore Refinery" next to the golden ore crystal field. Your Harvester will automatically start mining gold credits!',
-        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'ore_refinery')
+        instruction: 'ECONOMY • Build an Ore Refinery beside the gold crystals. A free harvester starts mining on completion.',
+        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'ore_refinery' && !b.isBuilding)
       },
       {
         id: 'build_barracks',
-        instruction: 'INFANTRY: Construct a "Barracks" to train additional infantry forces.',
-        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'barracks')
+        instruction: 'INFANTRY • Build a Barracks near HQ. Set a rally point by selecting it and right-clicking the field.',
+        check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'barracks' && !b.isBuilding)
       },
       {
         id: 'train_troops',
-        instruction: 'REINFORCEMENTS: Select the [INFANTRY] tab and train at least 3 new soldiers (Machine Gunners or Rocket Soldiers).',
-        check: (ctx) => ctx.entityManager.getPlayerUnits().length >= 7
+        instruction: 'REINFORCEMENTS • Open Infantry and train three soldiers. Extra barracks train in parallel.',
+        check: (ctx) => ctx.trained >= 3
       },
       {
         id: 'destroy_enemy',
-        instruction: 'ASSAULT: Move your squad north-east through the Fog of War, uncover the enemy base, and destroy their Command Center!',
+        instruction: 'ASSAULT • Shift + right-click southeast on the map. Destroy the enemy Command Center.',
         check: (ctx) => !ctx.entityManager.getEnemyBuildings().some(b => b.type === 'command_center')
       }
     ]
@@ -77,7 +79,9 @@ const MISSIONS = [
     title: 'Mission 2: Canyon Clash (Armored Warfare)',
     biome: 'desert',
     difficulty: 'medium',
-    briefing: 'Satellite reconnaissance detected a fortified enemy armor division occupying the central desert canyon. War Factories and heavy vehicle production are now authorized. Secure the rich gold basins, build a tank strike force, and wipe out the enemy installation.',
+    name: 'Canyon Clash',
+    briefing: 'The richest ore lies in the open canyon. Hold the basin with armor or skirt the defenses and break the enemy command center.',
+    outposts: [[68, 91], [98, 77], [125, 112]],
     startingCredits: 4500,
     playerStart: { x: 40, z: 40 },
     enemyStart: { x: 160, z: 160 },
@@ -95,8 +99,8 @@ const MISSIONS = [
     starterUnits: [
       { type: 'light_tracks', offset: [-4, 6] },
       { type: '4x4_gunner', offset: [0, 6] },
-      { type: 'machine_gunner', offset: [-2, 4] },
-      { type: 'rocket_launcher', offset: [2, 4] }
+      { type: 'machine_gunner', offset: [-2, 8] },
+      { type: 'rocket_launcher', offset: [2, 8] }
     ],
     enemyStarters: [
       { type: 'light_tracks', x: 145, z: 145 },
@@ -121,7 +125,9 @@ const MISSIONS = [
     title: 'Mission 3: Air Superiority (Total Warfare)',
     biome: 'snow',
     difficulty: 'hard',
-    briefing: 'General, all tactical restrictions have been lifted. Attack Helicopters, Harrier Jet Airstrikes, and Heavy Rocket Turrets are online. The enemy has deployed a fully fortified base with automated air defense networks. Total victory requires complete annihilation of all enemy structures.',
+    name: 'Air Superiority',
+    briefing: 'Cross the ice with air support. Take the relay to power your radar, then hunt down every enemy structure beyond the ridge.',
+    outposts: [[75, 82], [124, 119], [101, 100]],
     startingCredits: 6000,
     playerStart: { x: 45, z: 45 },
     enemyStart: { x: 155, z: 155 },
@@ -141,8 +147,8 @@ const MISSIONS = [
       { type: 'battle_tank', offset: [-5, 6] },
       { type: 'battle_tank', offset: [0, 6] },
       { type: 'helicopter', offset: [5, 6] },
-      { type: 'rocket_launcher', offset: [-2, 3] },
-      { type: 'rocket_launcher', offset: [2, 3] }
+      { type: 'rocket_launcher', offset: [-2, 8] },
+      { type: 'rocket_launcher', offset: [2, 8] }
     ],
     enemyStarters: [
       { type: 'battle_tank', x: 145, z: 145 },
@@ -188,6 +194,7 @@ class MissionManager {
 
     const mission = MISSIONS[index] || MISSIONS[0];
     const diff = customDifficulty || mission.difficulty;
+    const seed = this.gameContext.mapSeed || 0;
 
     const {
       terrain,
@@ -202,6 +209,11 @@ class MissionManager {
     // Clear entities while the old terrain grid is still installed so their
     // occupied cells are released before the new mission is generated.
     entityManager.clearAll();
+    if (this.field) this.field.dispose();
+    this.field = new FieldOperations(this.gameContext, mission, seed);
+    entityManager.field = this.field;
+    entityManager.playerTeam = this.gameContext.playerTeam || 'blue';
+    this.gameContext.fieldHUD?.reset(mission);
     if (this.gameContext.projectileManager) {
       const pm = this.gameContext.projectileManager;
       if (typeof pm.clear === 'function') pm.clear();
@@ -210,8 +222,10 @@ class MissionManager {
 
     // 1. Reset terrain biome & features
     terrain.biome = mission.biome;
+    terrain.prepareLayout(mission, seed, this.field.sites);
     terrain.generateTerrainMesh();
     terrain.setupLevelEnvironment(mission.oreFields, mission.rockClusters);
+    fogOfWar.shadeScenery?.(terrain);
 
     if (this.gameContext.inputManager && this.gameContext.inputManager.cancelBuildingPlacement) {
       this.gameContext.inputManager.cancelBuildingPlacement();
@@ -256,10 +270,11 @@ class MissionManager {
 
     // 7. Reset Fog of War and reveal around player base
     fogOfWar.clearAll();
-    fogOfWar.revealPermanent(pStart.x, pStart.z, 28);
+    fogOfWar.revealPermanent(pStart.x, pStart.z, 42);
+    for (const site of this.field.sites) fogOfWar.revealPermanent(site.x, site.z, 10);
 
     // 8. Pan Camera to player Command Center
-    renderer.panTo(pStart.x, pStart.z);
+    renderer.panTo(pStart.x + 3, pStart.z + (index === 0 ? 6 : 11));
 
     // 9. Sound FX & Speech announcement
     if (soundFX) {
@@ -282,12 +297,15 @@ class MissionManager {
       return;
     }
 
+    if (this.field) this.field.update(delta);
+
     // Interactive Tutorial step progression
     if (mission.isTutorial && mission.tutorialSteps) {
       const step = mission.tutorialSteps[this.currentStepIndex];
       if (step) {
         const passed = step.check({
           playerHasMovedUnits: this.playerHasMovedUnits,
+          trained: this.field?.stats.trained || 0,
           entityManager: this.gameContext.entityManager,
           economy: this.gameContext.economy
         });
@@ -322,6 +340,12 @@ class MissionManager {
     if (mission.isTutorial && mission.tutorialSteps) {
       const step = mission.tutorialSteps[this.currentStepIndex];
       if (step) {
+        const construction = { build_power: 'power_plant', build_refinery: 'ore_refinery', build_barracks: 'barracks' }[step.id];
+        const site = construction && this.gameContext.entityManager.getPlayerBuildings().find(b => b.type === construction && b.isBuilding);
+        if (site) return site.name + ' under construction • ' + Math.floor(site.constructionProgress * 100) + '%';
+        if (step.id === 'train_troops' && this.field?.stats.trained) {
+          return 'Train three soldiers in Infantry • ' + this.field.stats.trained + '/3 ready';
+        }
         if (this.gameContext.renderer.touchInput) {
           const touchInstructions = {
             move_units: 'SELECT & MOVE: Tap infantry, then tap ground to move. Drag to pan; pinch to zoom. Use Select Area for squads.',
@@ -329,7 +353,7 @@ class MissionManager {
             build_refinery: 'ECONOMY: Build an Ore Refinery near golden ore. Its Harvester starts mining automatically when construction finishes.',
             build_barracks: 'INFANTRY: Open Build > STRUCT and place a Barracks near your base.',
             train_troops: 'REINFORCEMENTS: Open Build > INFANTRY. Tap troop cards to train at least 3 soldiers. Cancel one removes a queued unit.',
-            destroy_enemy: 'ASSAULT: Select your squad, use Attack-Move, then tap north-east. Reveal and destroy the enemy Command Center!'
+            destroy_enemy: 'ASSAULT: Select your squad, use Attack-Move, then tap southeast. Reveal and destroy the enemy Command Center!'
           };
           return touchInstructions[step.id] || step.instruction;
         }
@@ -338,9 +362,9 @@ class MissionManager {
       return 'OBJECTIVE: Eliminate remaining enemy forces!';
     }
     if (mission.winRule === 'destroy_all') {
-      return 'MISSION OBJECTIVE: Destroy every remaining enemy structure.';
+      return 'Destroy every enemy structure. ' + this.gameContext.entityManager.getEnemyBuildings().length + ' remaining.';
     }
-    return 'MISSION OBJECTIVE: Destroy the enemy Command Center and secure the sector.';
+    return 'Destroy the enemy Command Center in the southeast.';
   }
 
   triggerVictory() {

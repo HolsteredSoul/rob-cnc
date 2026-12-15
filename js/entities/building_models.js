@@ -57,7 +57,7 @@ class BuildingModels {
     const glassMat = new THREE.MeshLambertMaterial({ color: 0x7fa7b5, transparent: true, opacity: 0.72 });
 
     // Main Bunker Base
-    const baseGeo = new THREE.BoxGeometry(7.0, 1.4, 7.0);
+    const baseGeo = ModelGeometry.taperedBox(7.4, 1.4, 7.4, .26);
     const base = new THREE.Mesh(baseGeo, concreteMat);
     base.position.set(0, 0.7, 0);
     base.receiveShadow = true;
@@ -108,6 +108,23 @@ class BuildingModels {
     const doorMark = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.04), lightTrimMat);
     doorMark.position.set(0, 1.05, 3.64);
     group.add(doorMark);
+
+    const ribs = [], panels = [], lights = [];
+    for (const side of [-1,1]) {
+      panels.push([.85,1.05,5.6,side*2.98,1.8,0],[.65,.45,1.6,side*1.55,1.6,2.75]);
+      for (let i = -3; i <= 3; i++) {
+        ribs.push([.92,.12,.26,side*2.98,2.39,i*.58]);
+      }
+      for (let i = -2; i <= 2; i++) ribs.push([.12,.8,.1,i*.94,4.23,side*2.26]);
+      lights.push([.36,.16,.12,side*1.55,1.33,3.5],[.1,.12,4.5,side*2.23,4.08,0]);
+    }
+    ribs.push([.16,4.8,.16,-2.85,4.75,-1.95],[.09,2.9,.09,-2.42,4.6,-1.95]);
+    lights.push([.25,.3,.25,-2.85,7.2,-1.95]);
+    group.add(new THREE.Mesh(ModelGeometry.boxes(ribs), steelMat),
+      new THREE.Mesh(ModelGeometry.boxes(panels), trimMat),
+      new THREE.Mesh(ModelGeometry.boxes(lights), new THREE.MeshBasicMaterial({color:0xffc158})));
+    const apron = new THREE.Mesh(ModelGeometry.boxes([[2.5,.1,1.5,0,.27,4.1],[2.5,.12,.14,0,.32,4.7]]), steelMat);
+    group.add(apron);
 
     group.userData = { footprint: { w: 4, h: 4 }, rotatingPart: dishGroup };
     return group;

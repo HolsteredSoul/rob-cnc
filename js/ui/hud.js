@@ -16,6 +16,40 @@ function isPlayerRadarOperational(gameContext) {
 if (typeof window !== 'undefined') window.isPlayerRadarOperational = isPlayerRadarOperational;
 
 class HUD {
+  static roles = {
+    power_plant: 'Keeps production at full speed and defenses online.',
+    energy_storage: 'Each powered bank adds 25 command points of capacity and 0.2 CP/s. Two banks maximum for this bonus.',
+    ore_refinery: 'Includes a harvester on completion. Place near ore for shorter trips.',
+    barracks: 'Trains infantry. Extra barracks train in parallel.',
+    war_factory: 'Produces vehicles and aircraft. Extra factories work in parallel.',
+    radar_facility: 'Reveals nearby terrain, maps enemy contacts and enables air support.',
+    wall: 'Blocks ground travel. Leave room for harvesters.',
+    turret_gun: 'Fast, short-range defense against ground and air units.',
+    turret_rocket: 'Long-range defense that prioritizes aircraft.',
+    turret_laser: 'High damage against ground targets. Needs ample power.',
+    machine_gunner: 'Low-cost infantry for holding territory.',
+    grenadier: 'Area damage against clustered ground units.',
+    rocket_launcher: 'Long-range infantry that can engage aircraft.',
+    engineer: 'Captures outposts faster. Enter an enemy building to take ownership and consume the engineer.',
+    light_tracks: 'Fast tracked vehicle for escorting harvesters.',
+    '4x4_gunner': 'Fast scout with a long sight range.',
+    battle_tank: 'Armored front line with a slow, heavy attack.',
+    harvester: 'Collects ore automatically and delivers it to a refinery.',
+    laser_colossus: 'Slow, heavily armored ground unit with long reach.',
+    helicopter: 'Flies over obstacles and attacks ground or air targets.'
+  };
+
+  producers(type, buildings) {
+    const facility = UNIT_SPECS[type].category === 'infantry' ? 'barracks' : 'war_factory';
+    return buildings.filter(b => TechTree.isOperationalBuilding(b, facility));
+  }
+
+  // Choose by time to availability, including work already in progress.
+  queueTime(b) {
+    const seconds = type => Math.max(3, UNIT_SPECS[type].cost / 90);
+    const active = b.currentProduction ? seconds(b.currentProduction) * (1 - b.productionProgress) : 0;
+    return b.productionQueue.reduce((sum,type) => sum + seconds(type), active);
+  }
   constructor(gameContext) {
     this.ctx = gameContext;
     this.activeTab = 'structures'; // 'structures', 'defenses', 'infantry', 'vehicles'
@@ -24,7 +58,7 @@ class HUD {
     this.initDOMReferences();
     this.initEventListeners();
     this.initTouchControls();
-    this.paintLobbyCameos();
+
     this.refreshBuildCards();
   }
 
@@ -117,6 +151,8 @@ class HUD {
 
   closeTouchPanels() {
     this.touchPanel = null;
+    document.getElementById('field-controls')?.classList.remove('expanded');
+    document.getElementById('btn-field')?.setAttribute('aria-expanded', 'false');
     const sidebar = document.getElementById('sidebar');
     if (sidebar) sidebar.classList.remove('drawer-open', 'map-only');
     const more = document.getElementById('mobile-more');
@@ -134,7 +170,8 @@ class HUD {
     this.touchPanel = panel;
     const button = document.getElementById(`btn-${panel}`);
     if (button) button.setAttribute('aria-expanded', 'true');
-    if (panel === 'more') document.getElementById('mobile-more').hidden = false;
+    if (panel === 'field') document.getElementById('field-controls').classList.add('expanded');
+    else if (panel === 'more') document.getElementById('mobile-more').hidden = false;
     else {
       const sidebar = document.getElementById('sidebar');
       sidebar.classList.add('drawer-open');
@@ -192,17 +229,12 @@ class HUD {
         : im.selectArea ? 'Drag to select units' : `Tap target: ${im.commandMode}`;
     }
     const airstrike = document.getElementById('btn-touch-airstrike');
-    if (airstrike) airstrike.disabled = this.ctx.paused || !isPlayerRadarOperational(this.ctx);
+    if (airstrike) {
+      const wait = Math.ceil(this.ctx.entityManager.field?.strikeCooldown || 0);
+      airstrike.disabled = this.ctx.paused || wait > 0 || !isPlayerRadarOperational(this.ctx);
+      airstrike.textContent = wait ? 'Airstrike ' + wait + 's' : 'Airstrike';
+    }
     if (this.sellTarget && (!this.sellTarget.isAlive || this.ctx.paused)) this.cancelSell();
-  }
-
-  paintLobbyCameos() {
-    document.querySelectorAll('.team-cameo').forEach((canvas) => {
-      const team = canvas.dataset.faction || canvas.dataset.team || 'blue';
-      if (typeof HudIcons !== 'undefined') {
-        HudIcons.paint(canvas, team === 'red' ? 'faction_red' : 'faction_blue', { team });
-      }
-    });
   }
 
   initDOMReferences() {
@@ -278,7 +310,7 @@ class HUD {
         if (this.ctx.paused) return;
         let stance = e.currentTarget.dataset.stance;
         if (stance === 'hold') stance = 'holdground';
-        this.ctx.entityManager.selectedUnits.forEach((u) => {
+        this.ctx.entityManager.selectedUnits.filter(u => u.faction === 'player').forEach((u) => {
           u.stance = stance;
           if (stance === 'holdground' && typeof u.holdPosition === 'function') u.holdPosition();
           if (stance === 'guard' && typeof u.becomeIdle === 'function') u.becomeIdle();
@@ -330,7 +362,7 @@ class HUD {
     if (victoryContinue) victoryContinue.addEventListener('click', () => {
       this.modalVictory.classList.add('hidden');
       const nextMission = (this.ctx.missionManager.currentMissionIndex + 1) % 3;
-      this.ctx.missionManager.loadMission(nextMission);
+      this.ctx.missionManager.loadMission(nextMission, this.ctx.skirmishAI.difficulty);
       this.refreshBuildCards();
       this.ctx.missionActive = true;
       if (this.ctx.updateOrientation) this.ctx.updateOrientation();
@@ -341,7 +373,7 @@ class HUD {
     const defeatRetry = document.getElementById('btn-defeat-retry');
     if (defeatRetry) defeatRetry.addEventListener('click', () => {
       this.modalDefeat.classList.add('hidden');
-      this.ctx.missionManager.loadMission(this.ctx.missionManager.currentMissionIndex);
+      this.ctx.missionManager.loadMission(this.ctx.missionManager.currentMissionIndex, this.ctx.skirmishAI.difficulty);
       this.refreshBuildCards();
       this.ctx.missionActive = true;
       if (this.ctx.updateOrientation) this.ctx.updateOrientation();
@@ -378,8 +410,10 @@ class HUD {
     // 3. Update Airstrike Button state
     const radarReady = isPlayerRadarOperational(this.ctx);
     if (this.btnAirstrike) {
-      this.btnAirstrike.disabled = !radarReady;
-      this.btnAirstrike.title = radarReady ? 'Order an airstrike' : 'Requires a complete, powered Radar Facility';
+      const wait = Math.ceil(entityManager.field?.strikeCooldown || 0);
+      this.btnAirstrike.disabled = !radarReady || wait > 0;
+      this.btnAirstrike.textContent = wait ? 'AIR ' + wait + 's' : 'AIRSTRIKE';
+      this.btnAirstrike.title = radarReady ? 'Single pass at the chosen point • 45s recharge' : 'Requires a complete, powered Radar Facility';
       if (!radarReady && this.ctx.inputManager && this.ctx.inputManager.commandMode === 'airstrike') {
         this.ctx.inputManager.setCommandMode('normal');
       }
@@ -509,7 +543,8 @@ class HUD {
         e.stopPropagation();
         const requirements = TechTree.REQUIREMENTS[item.type] || [];
         const missing = requirements.filter(t => !TechTree.hasBuilding(this.ctx.entityManager.getPlayerBuildings(), t));
-        details.textContent = `${spec.name}: $${spec.cost}. ${spec.buildTime || 0}s. `
+        details.textContent = `${spec.name} • $${spec.cost} • ${spec.buildTime || Math.ceil(Math.max(3,spec.cost/90))}s. `
+          + (HUD.roles[item.type] || '') + ' '
           + (missing.length ? `Requires completed ${missing.map(t => BUILDING_SPECS[t].name).join(' + ')}. ` : '')
           + (!this.ctx.economy.canAfford('player', spec.cost) ? 'Insufficient funds. ' : '')
           + (spec.powerProduced ? `Produces ${spec.powerProduced} MW. ` : '')
@@ -558,12 +593,13 @@ class HUD {
       } else if (!affordable) {
         desc.textContent = `Insufficient funds: need $${spec.cost}.`;
       } else {
-        desc.textContent = item.isBuilding ? 'Available from the current command network.' : 'Ready for production when its facility is operational.';
+        desc.textContent = HUD.roles[item.type] || spec.name;
       }
     }
     const detail = [];
     detail.push(`Cost: $${spec.cost}`);
     if (spec.buildTime) detail.push(`${item.isBuilding ? 'Build' : 'Train'}: ${spec.buildTime}s`);
+    if (!item.isBuilding) detail.push('Train ' + Math.ceil(Math.max(3,spec.cost / 90)) + 's');
     if (spec.powerProduced) detail.push(`Power: +${spec.powerProduced}MW`);
     if (spec.powerConsumed) detail.push(`Power: -${spec.powerConsumed}MW`);
     if (stats) stats.textContent = detail.join(' | ');
@@ -606,8 +642,8 @@ class HUD {
         return;
       }
 
-      const targetFacilityType = spec.category === 'infantry' ? 'barracks' : 'war_factory';
-      const facility = entityManager.getPlayerBuildings().find(b => b.type === targetFacilityType && b.isAlive);
+      const facility = this.producers(item.type, playerBuildings)
+        .sort((a,b) => this.queueTime(a) - this.queueTime(b))[0];
 
       if (facility) {
         if (economy.spendCredits('player', spec.cost)) {
@@ -629,12 +665,15 @@ class HUD {
     const { entityManager, economy, soundFX } = this.ctx;
     const spec = UNIT_SPECS[item.type];
     if (!spec) return;
-    const targetFacilityType = spec.category === 'infantry' ? 'barracks' : 'war_factory';
-    const facility = entityManager.getPlayerBuildings().find(b => b.type === targetFacilityType && b.isAlive);
+    const producers = this.producers(item.type, entityManager.getPlayerBuildings());
+    // Cancel queued work first, then the least complete active job.
+    const facility = producers.filter(b => b.productionQueue.includes(item.type))
+      .sort((a,b) => this.queueTime(b) - this.queueTime(a))[0] ||
+      producers.filter(b => b.currentProduction === item.type).sort((a,b) => a.productionProgress - b.productionProgress)[0];
     if (!facility) return;
 
     let refunded = false;
-    if (facility.currentProduction === item.type) {
+    if (facility.currentProduction === item.type && !facility.productionQueue.includes(item.type)) {
       facility.currentProduction = null;
       facility.productionProgress = 0;
       refunded = true;
@@ -681,24 +720,24 @@ class HUD {
         const spec = UNIT_SPECS[type];
         if (!spec) return;
 
-        const targetFacilityType = spec.category === 'infantry' ? 'barracks' : 'war_factory';
-        const facility = playerBuildings.find(b => b.type === targetFacilityType && b.isAlive);
+        const facilities = this.producers(type, playerBuildings);
+        const active = facilities.filter(b => b.currentProduction === type);
+        const inQueue = facilities.reduce((sum,b) => sum + b.productionQueue.filter(t => t === type).length, active.length);
 
         const overlay = card.querySelector('.build-progress-overlay');
         const progressText = card.querySelector('.progress-text');
         const queueBadge = card.querySelector('.queue-badge');
         if (!overlay || !progressText || !queueBadge) return;
 
-        if (facility && (facility.currentProduction === type || facility.productionQueue.includes(type))) {
+        if (inQueue) {
           card.classList.add('building');
-          if (facility.currentProduction === type) {
-            const pct = Math.floor(facility.productionProgress * 100);
+          if (active.length) {
+            const pct = Math.floor(Math.max(...active.map(b => b.productionProgress)) * 100);
             progressText.textContent = `${pct}%`;
           } else {
             progressText.textContent = 'QUEUED';
           }
 
-          const inQueue = facility.productionQueue.filter(t => t === type).length + (facility.currentProduction === type ? 1 : 0);
           queueBadge.textContent = inQueue;
           queueBadge.style.display = inQueue > 0 ? 'block' : 'none';
         } else {
@@ -732,7 +771,8 @@ class HUD {
 
     if (selectedUnits.length > 0) {
       const primary = selectedUnits[0];
-      nameEl.textContent = primary.name;
+      const mixed = selectedUnits.some(u => u.type !== primary.type);
+      nameEl.textContent = mixed ? 'Task force' : primary.name;
       countEl.textContent = selectedUnits.length > 1 ? `x${selectedUnits.length} SQUAD` : '';
 
       // Total HP percentage
@@ -762,7 +802,14 @@ class HUD {
         <span>KILLS: ${primary.kills}${rankLabel ? ' · ' + rankLabel : ''}</span>
       `;
 
-      stanceRowEl.style.display = 'flex';
+      if (selectedUnits.length > 1) {
+        const vehicles = selectedUnits.filter(u => u.isVehicle && !u.isAir).length;
+        const air = selectedUnits.filter(u => u.isAir).length;
+        const kills = selectedUnits.reduce((sum,u) => sum + u.kills, 0);
+        statsEl.innerHTML = '<span>HP ' + Math.floor(totalHp) + '/' + totalMax + '</span><span>' +
+          (selectedUnits.length - vehicles - air) + ' INF • ' + vehicles + ' VEH • ' + air + ' AIR</span><span>' + kills + ' KILLS</span>';
+      }
+      stanceRowEl.style.display = primary.faction === 'player' ? 'flex' : 'none';
       const shownStance = primary.stance === 'hold' ? 'holdground' : primary.stance;
       document.querySelectorAll('.stance-btn').forEach(b => {
         const ds = b.dataset.stance === 'hold' ? 'holdground' : b.dataset.stance;
@@ -810,6 +857,10 @@ class HUD {
   showMissionModal() {
     if (this.ctx.pause) this.ctx.pause();
     this.cancelSell();
+    this.modalMission.querySelectorAll('.mission-card').forEach(card => card.classList.toggle('selected',
+      Number(card.dataset.mission) === this.ctx.missionManager.currentMissionIndex));
+    this.modalMission.querySelectorAll('.diff-btn').forEach(btn => btn.classList.toggle('selected',
+      btn.dataset.diff === this.ctx.skirmishAI.difficulty));
     this.modalMission.classList.remove('hidden');
     this.modalMission.style.display = 'flex';
   }
@@ -820,6 +871,7 @@ class HUD {
   }
 
   showVictoryModal() {
+    this.ctx.fieldHUD?.report(true);
     this.cancelSell();
     this.closeTouchPanels();
     this.modalVictory.classList.remove('hidden');
@@ -827,6 +879,7 @@ class HUD {
   }
 
   showDefeatModal() {
+    this.ctx.fieldHUD?.report(false);
     this.cancelSell();
     this.closeTouchPanels();
     this.modalDefeat.classList.remove('hidden');

@@ -31,7 +31,7 @@ class Minimap {
       this.isDragging = false; this.touchId = null;
     }));
     this.canvas.addEventListener('mousedown', (e) => {
-      if (this.gameContext.renderer.touchInput) return;
+      if (this.gameContext.renderer.touchInput || e.button !== 0) return;
       this.isDragging = true;
       this.handleMinimapClick(e);
     });
@@ -54,6 +54,11 @@ class Minimap {
   }
 
   panFromClient(clientX, clientY) {
+    const p = this.worldFromClient(clientX, clientY);
+    if (p) this.gameContext.renderer.panTo(p.x, p.z);
+  }
+
+  worldFromClient(clientX, clientY) {
     if (!this.canvas) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
@@ -64,9 +69,7 @@ class Minimap {
     if (!terrain) return;
     const worldX = (x / rect.width) * terrain.worldWidth;
     const worldZ = (y / rect.height) * terrain.worldHeight;
-    if (this.gameContext.renderer && this.gameContext.renderer.panTo) {
-      this.gameContext.renderer.panTo(worldX, worldZ);
-    }
+    return { x: worldX, z: worldZ };
   }
 
   biomeColors() {
@@ -88,8 +91,16 @@ class Minimap {
     const hasRadarBuilding = entityManager.getPlayerBuildings().some(b => b.type === 'radar_facility' && !b.isBuilding && b.isAlive);
     const offlineMsg = document.getElementById('radar-offline-msg');
 
-    this.ctx.fillStyle = '#05080a';
+    this.ctx.fillStyle = '#101b21';
     this.ctx.fillRect(0, 0, w, h);
+    this.ctx.strokeStyle = '#20323b';
+    this.ctx.lineWidth = 1;
+    for (let i = 1; i < 10; i++) {
+      this.ctx.beginPath();
+      this.ctx.moveTo(i*w/10,0); this.ctx.lineTo(i*w/10,h);
+      this.ctx.moveTo(0,i*h/10); this.ctx.lineTo(w,i*h/10);
+      this.ctx.stroke();
+    }
 
     const scaleX = w / terrain.worldWidth;
     const scaleZ = h / terrain.worldHeight;
@@ -115,6 +126,15 @@ class Minimap {
       );
     });
 
+    for (const u of entityManager.selectedUnits) {
+      if (!u.isAlive || u.faction !== 'player' || !u.waypoints.length) continue;
+      this.ctx.strokeStyle = u.order === 'attackMove' ? '#ffae71a6' : '#8ae4c483';
+      this.ctx.lineWidth = 1;
+      this.ctx.beginPath();
+      this.ctx.moveTo(u.position.x * scaleX, u.position.z * scaleZ);
+      for (const p of u.waypoints) this.ctx.lineTo(p.x * scaleX, p.z * scaleZ);
+      this.ctx.stroke();
+    }
     entityManager.units.forEach((u) => {
       if (!u.isAlive) return;
       const isPlayer = u.faction === 'player';
@@ -128,6 +148,7 @@ class Minimap {
     });
 
     this.drawCameraBox(w, h, scaleX, scaleZ, renderer);
+    this.drawField(entityManager.field, scaleX, scaleZ);
     this.drawNorth(w);
     this.drawAlertPing(w, h, scaleX, scaleZ, entityManager);
 
@@ -144,8 +165,31 @@ class Minimap {
     }
   }
 
+  drawField(field, sx, sz) {
+    if (!field) return;
+    const c = this.ctx;
+    c.save();
+    for (const site of field.sites) {
+      const x = sx*site.x, y = sz*site.z;
+      c.fillStyle = site.contested ? '#fff' : '#' + field.color(site.owner).toString(16);
+      c.beginPath();
+      c.moveTo(x,y-9); c.lineTo(x+9,y); c.lineTo(x,y+9); c.lineTo(x-9,y);
+      c.closePath(); c.fill();
+      c.fillStyle = '#0b181e';
+      c.textAlign = 'center';
+      c.font = 'bold 11px Arial';
+      c.fillText(site.letter, x, y+4);
+    }
+    if (field.scan) {
+      c.strokeStyle = '#7cebd1';
+      c.beginPath();
+      c.arc(field.scan.x*sx,field.scan.z*sz,34*sx,0,Math.PI*2); c.stroke();
+    }
+    c.restore();
+  }
+
   drawTerrain(w, h, scaleX, scaleZ, terrain, fogOfWar, colors, radarActive) {
-    const step = Math.max(2, terrain.tileSize * scaleX);
+    const step = 2 * terrain.tileSize * scaleX;
     for (let gz = 0; gz < terrain.height; gz += 2) {
       for (let gx = 0; gx < terrain.width; gx += 2) {
         const wx = (gx + 0.5) * terrain.tileSize;
@@ -161,7 +205,7 @@ class Minimap {
         this.ctx.fillStyle = blocked ? colors.rock : colors.ground;
         if (!visible) this.ctx.globalAlpha = radarActive ? 0.45 : 0.42;
         else this.ctx.globalAlpha = radarActive ? 1 : 0.78;
-        this.ctx.fillRect(gx * terrain.tileSize * scaleX, gz * terrain.tileSize * scaleZ, step + 0.5, step + 0.5);
+        this.ctx.fillRect(gx * terrain.tileSize * scaleX, gz * terrain.tileSize * scaleZ, step + 0.5, 2 * terrain.tileSize * scaleZ + .5);
         this.ctx.globalAlpha = 1;
       }
     }

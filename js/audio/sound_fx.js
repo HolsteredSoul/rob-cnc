@@ -327,7 +327,7 @@ class SoundEffects {
   }
 
   // Building Captured Chime
-  playCaptureSound() {
+  playCaptureSound(message = 'Building captured') {
     if (!this.ensureContext()) return;
     const now = this.ctx.currentTime;
     
@@ -348,7 +348,7 @@ class SoundEffects {
       osc.stop(t + 0.15);
     });
 
-    this.speak('Building captured');
+    this.speak(message);
   }
 
   // Quiet looping drill rumble while any harvester is mining

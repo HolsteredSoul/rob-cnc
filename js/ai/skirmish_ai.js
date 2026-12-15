@@ -9,6 +9,7 @@ class SkirmishAI {
     this.baseCenter = { x: 160, z: 160 };
     this.decisionTimer = 0;
     this.difficultyConfig = this.getConfig(difficulty);
+    this.patrolTimer = Infinity;
     this.attackTimer = -(this.difficultyConfig.firstAttackDelay || 0);
   }
 
@@ -16,6 +17,7 @@ class SkirmishAI {
     this.difficulty = diff;
     this.difficultyConfig = this.getConfig(diff);
     this.decisionTimer = 0;
+    this.patrolTimer = diff === 'hard' ? 18 : diff === 'medium' ? 32 : 95;
     this.attackTimer = -(this.difficultyConfig.firstAttackDelay || 0);
   }
 
@@ -74,6 +76,7 @@ class SkirmishAI {
   update(delta, gameContext) {
     this.decisionTimer += delta;
     this.attackTimer += delta;
+    this.patrolTimer -= delta;
 
     if (this.decisionTimer >= this.difficultyConfig.tickInterval) {
       this.decisionTimer = 0;
@@ -100,6 +103,7 @@ class SkirmishAI {
 
     const defending = this.defendBase(gameContext, hq, enemyUnits);
     if (!defending) {
+      if (entityManager.field && this.patrolTimer <= 0) this.sendPatrol(gameContext, hq);
       this.redirectFieldUnits(gameContext, hq, enemyUnits);
       this.stageIdleUnits(gameContext, hq, enemyUnits);
     }
@@ -217,6 +221,23 @@ class SkirmishAI {
     }
   }
 
+  sendPatrol(ctx, hq) {
+    const { entityManager, pathfinding } = ctx;
+    const distance = p => Math.hypot(p.x - hq.position.x, p.z - hq.position.z);
+    const available = this.combatUnits(entityManager).filter(u => !u.isAir && distance(u.position) < 30);
+    const count = Math.min(this.difficulty === 'hard' ? 3 : 2, available.length - this.difficultyConfig.garrison);
+    if (count <= 0) return;
+    const score = s => distance(s) - (s.owner === 'player' && this.difficulty === 'hard' ? 40 : 0)
+      - (s.type === 'relay' && !ctx.economy.isBasePowered('enemy') ? 60 : 0);
+    const target = entityManager.field.sites.filter(s => s.owner !== 'enemy' && s.capturing !== 'enemy')
+      .sort((a,b) => score(a) - score(b))[0];
+    if (!target) return;
+    const squad = available.slice(0, count);
+    squad.forEach(u => { u.patrolSite = target; });
+    entityManager.issueMoveOrders(squad, target.x, target.z, pathfinding, { attackMove: true });
+    this.patrolTimer = this.difficulty === 'hard' ? 28 : this.difficulty === 'medium' ? 48 : 95;
+  }
+
   // Find valid clear location around AI base to construct
   buildStructureNearBase(type, gameContext) {
     const { entityManager, economy, terrain } = gameContext;
@@ -243,6 +264,7 @@ class SkirmishAI {
   }
 
   canPlaceBuilding(gx, gz, footprint, terrain) {
+    if (terrain.overlapsSite?.(gx, gz, footprint)) return false;
     for (let dz = 0; dz < footprint.h; dz++) {
       for (let dx = 0; dx < footprint.w; dx++) {
         const nx = gx + dx;
@@ -324,6 +346,10 @@ class SkirmishAI {
     const combat = this.combatUnits(entityManager);
     const stragglers = combat.filter((u) => {
       if (!u.isAlive) return false;
+      if (u.patrolSite && Math.hypot(u.position.x - u.patrolSite.x, u.position.z - u.patrolSite.z) <= 8) {
+        if (u.patrolSite.owner !== 'enemy' || u.patrolSite.contested) return false;
+        u.patrolSite = null;
+      }
       const dist = Math.hypot(u.position.x - hq.position.x, u.position.z - hq.position.z);
       if (dist <= radius) return false;
       if (u.order === 'attack' || u.order === 'attackMove') {
@@ -365,7 +391,9 @@ class SkirmishAI {
       return db - da;
     });
     const waveSize = Math.min(this.difficultyConfig.attackSquadSize, available);
-    const squad = ranked.slice(0, waveSize);
+    const squad = ranked.filter(u => !u.patrolSite || u.patrolSite.owner === 'enemy').slice(0, waveSize);
+    if (!squad.length) return false;
+    squad.forEach(u => { u.patrolSite = null; });
     if (typeof entityManager.issueMoveOrders === 'function') {
       entityManager.issueMoveOrders(squad, target.position.x, target.position.z, pathfinding, { attackMove: true });
     } else {

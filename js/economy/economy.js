@@ -60,7 +60,7 @@ class Economy {
 
   update(delta, entityManager, soundFX) {
     // 1. Calculate Power for Player
-    let playerProduced = 0;
+    let playerProduced = entityManager.field?.bonusPower('player') || 0;
     let playerConsumed = 0;
     let playerBatteryCap = 0;
 
@@ -73,6 +73,7 @@ class Economy {
 
     this.power.player.produced = playerProduced;
     this.power.player.consumed = playerConsumed;
+    this.batteryStorage.player = playerBatteryCap;
 
     const isPlayerDeficit = playerProduced < playerConsumed;
     this.power.player.status = isPlayerDeficit ? 'deficit' : (playerProduced - playerConsumed < 40 ? 'warning' : 'normal');
@@ -88,7 +89,7 @@ class Economy {
     }
 
     // 2. Calculate Power for Enemy AI
-    let enemyProduced = 0;
+    let enemyProduced = entityManager.field?.bonusPower('enemy') || 0;
     let enemyConsumed = 0;
 
     entityManager.getEnemyBuildings().forEach(b => {

@@ -138,7 +138,16 @@ class GameRenderer {
     });
 
     window.addEventListener('wheel', (e) => {
-      if (e.target !== this.canvas || this.touchInput) return;
+      if (this.touchInput || (!this.pointerLocked && e.target !== this.canvas)) return;
+      if (this.pointerLocked) {
+        const { x, y } = this.virtualCursor;
+        const ui = document.elementFromPoint(x, y);
+        if (ui?.closest('#sidebar')) {
+          const grid = document.getElementById('build-grid-container');
+          if (grid) grid.scrollTop += e.deltaY;
+          return;
+        }
+      }
       e.preventDefault();
       if (this.lockEnabled || this.pointerInside || this.pointerLocked) {
         const zoomDelta = e.deltaY * 0.0012;
@@ -353,8 +362,8 @@ class GameRenderer {
       } else {
         this.lockHintEl.classList.remove('hidden');
         this.lockHintEl.textContent = this.pointerLocked
-          ? 'MOUSE LOCKED · Esc releases'
-          : 'Click battlefield to lock mouse in the window';
+          ? 'Esc releases mouse'
+          : 'Click field to lock mouse';
       }
     }
   }
@@ -393,7 +402,7 @@ class GameRenderer {
     this.sunLight.shadow.mapSize.height = 2048;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 300;
-    const d = 110;
+    const d = 76;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -437,6 +446,7 @@ class GameRenderer {
     const currentOffset = this.camOffset.clone().multiplyScalar(this.zoomLevel);
     this.camera.position.copy(this.targetPos).add(currentOffset);
     this.camera.lookAt(this.targetPos.x, 0, this.targetPos.z);
+    this.camera.updateMatrixWorld();
     
     // Keep sun shadow camera centered on the active viewport
     if (this.sunLight) {

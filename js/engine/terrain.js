@@ -20,12 +20,47 @@ class Terrain {
     this.groundMesh = null;
     this.oreRegenPerSec = 36;
     this.minHarvestableOre = 80;
+    this.random = Terrain.randomStream(42);
+    this.sites = [];
+    this.protectedZones = [];
 
     this.init();
   }
 
   init() {
     this.generateTerrainMesh();
+  }
+
+  static randomStream(seed) {
+    return () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+
+  prepareLayout(mission, seed, sites) {
+    this.seed = seed;
+    this.random = Terrain.randomStream((mission.id * 7919 + seed) * 1337);
+    this.sites = sites;
+    this.start = mission.playerStart;
+    this.protectedZones = [
+      { ...mission.playerStart, radius: 19 }, { ...mission.enemyStart, radius: 24 },
+      ...mission.oreFields.map(o => ({ ...o, radius: o.radius + 3 })),
+      ...sites.map(s => ({ x: s.x, z: s.z, radius: 10 }))
+    ];
+  }
+
+  canScatter(x, z, radius) {
+    return !this.protectedZones.some(p => Math.hypot(x - p.x, z - p.z) < radius + p.radius);
+  }
+
+  overlapsSite(gx, gz, footprint) {
+    const t = this.tileSize;
+    return this.sites.some(s => {
+      const dx = Math.max(0, gx*t - s.x, s.x - (gx + footprint.w)*t);
+      const dz = Math.max(0, gz*t - s.z, s.z - (gz + footprint.h)*t);
+      return Math.hypot(dx, dz) < 8;
+    });
   }
 
 // Flat terrain implementation
@@ -80,10 +115,10 @@ generateTerrainMesh() {
     const ctx = canvas.getContext('2d');
     const biome = this.biome;
 
-    let colGrass = '#33482d';
-    let colDirt = '#4a402d';
-    let colRock = '#3e4448';
-    let colAccent = '#2a3a24';
+    let colGrass = '#53693c';
+    let colDirt = '#816840';
+    let colRock = '#485a45';
+    let colAccent = '#93a052';
 
     if (biome === 'desert') {
       colGrass = '#c4a36a';
@@ -99,11 +134,8 @@ generateTerrainMesh() {
 
     // Keep this texture deterministic: the same mission now has recognisable
     // navigation cues instead of a different camouflage pattern every load.
-    let seed = biome === 'desert' ? 0x6d2b79f5 : (biome === 'snow' ? 0x39a4d9c1 : 0x184d3a71);
-    const random = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
+    const random = Terrain.randomStream((this.seed || 0) +
+      (biome === 'desert' ? 0x6d2b79f5 : biome === 'snow' ? 0x39a4d9c1 : 0x184d3a71));
     const wx = (worldX) => worldX / this.worldWidth * canvas.width;
     const wz = (worldZ) => worldZ / this.worldHeight * canvas.height;
     const clearing = (x, z, radius, color) => {
@@ -209,7 +241,55 @@ generateTerrainMesh() {
       ctx.fillRect(random() * 1024, random() * 1024, .7 + random() * 1.5, .7 + random() * 2.4);
     }
     ctx.globalAlpha = 1;
+    if (this.start) {
+      // Vehicle tracks connect the three sites even when the layout changes.
+      const route = [this.start, ...this.sites, { x: 155, z: 155 }];
+      const dust = biome === 'snow' ? '#637d91' : biome === 'desert' ? '#593923' : '#c7975a';
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      for (const [width, alpha] of [[22,.12],[17,.17],[11,.21]]) {
+        ctx.strokeStyle = dust;
+        ctx.lineWidth = width;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        route.forEach((point,i) => {
+          if (!i) ctx.moveTo(wx(point.x),wz(point.z));
+          else ctx.lineTo(wx(point.x),wz(point.z));
+        });
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      for (const p of this.sites) clearing(p.x, p.z, 11, 'rgba(85,73,57,.48)');
+      // Broken paving and hazard stripes mark the apron around the HQ.
+      const x0 = wx(Math.floor(this.start.x/2)*2 + 4);
+      const z0 = wz(Math.floor(this.start.z/2)*2 + 4);
+      clearing(x0 / canvas.width * this.worldWidth, z0 / canvas.height * this.worldHeight, 12, 'rgba(57,46,35,.55)');
+      for (let z = -3; z < 3; z++) for (let x = -3; x < 3; x++) {
+        ctx.globalAlpha = .48 + .35 * random();
+        ctx.fillStyle = '#62625b';
+        ctx.fillRect(x0 + x*10, z0 + z*10, 9.4, 9.4);
+      }
+      ctx.fillStyle = '#ffc15c';
+      for (let x = -18; x <= 18; x += 6) ctx.fillRect(x0+x, z0+24, 3, 2);
+      ctx.globalAlpha = 1;
+    }
+    // Layer several scales of translucent grain into the existing texture.
+    // A single upload gives small ground detail without a per-frame pass.
+    const noise = document.createElement('canvas');
+    const nc = noise.getContext('2d');
+    for (const size of (this.start ? [96, 320, 1024] : [])) {
+      noise.width = noise.height = size;
+      const data = nc.createImageData(size, size);
+      for (let i = 0; i < data.data.length; i += 4) {
+        const shade = random() < .5 ? 0 : 255;
+        data.data[i] = data.data[i+1] = data.data[i+2] = shade;
+        data.data[i+3] = random() * (size === 1024 ? 17 : 13);
+      }
+      nc.putImageData(data, 0, 0);
+      ctx.drawImage(noise, 0, 0, canvas.width, canvas.height);
+    }
     const texture = new THREE.CanvasTexture(canvas);
+    texture.anisotropy = 4;
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.RepeatWrapping;
     return texture;
@@ -220,6 +300,7 @@ generateTerrainMesh() {
     // 1. Clear previous
     const previousRoots = this.oreDeposits.map(o => o.mesh)
       .concat(this.obstacles, this.trees);
+    if (this.dressing) previousRoots.push(this.dressing);
     if (typeof SceneResources !== 'undefined') SceneResources.removeAndDispose(this.scene, previousRoots);
     else previousRoots.forEach(root => this.scene.remove(root));
     this.oreDeposits = [];
@@ -234,11 +315,13 @@ generateTerrainMesh() {
 
     // 3. Generate Natural Rock Formations on Slopes
     rockClusters.forEach(cluster => {
-      this.createRockCluster(cluster.x, cluster.z, cluster.count || 5, cluster.scale || 2);
+      const offset = () => this.seed ? this.random() * 20 - 10 : 0;
+      this.createRockCluster(cluster.x + offset(), cluster.z + offset(), cluster.count || 5, cluster.scale || 2);
     });
 
     // 4. Generate 3D Procedural Tree Groves across valleys and hillsides
     this.generateForestGroves();
+    if (this.start) this.addDressing();
   }
 
   // Interactive 3D shimmering gold crystals matching terrain elevation
@@ -264,19 +347,19 @@ generateTerrainMesh() {
     const crystalParts = [];
 
     for (let i = 0; i < crystalsPerField; i++) {
-      const angle = (i / crystalsPerField) * Math.PI * 2 + Math.random() * 0.5;
-      const dist = Math.random() * radius;
+      const angle = (i / crystalsPerField) * Math.PI * 2 + this.random() * 0.5;
+      const dist = this.random() * radius;
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
       const nodeElevation = this.getElevation(centerX + x, centerZ + z) - groundY;
 
       const crystal = new THREE.Mesh(crystalGeo, goldMaterial);
       crystal.position.set(x, nodeElevation, z);
-      crystal.rotation.y = Math.random() * Math.PI;
-      crystal.rotation.x = (Math.random() - 0.5) * 0.35;
-      crystal.rotation.z = (Math.random() - 0.5) * 0.35;
-      const scale = 0.7 + Math.random() * 0.7;
-      crystal.scale.set(scale, scale * (1 + Math.random() * 0.5), scale);
+      crystal.rotation.y = this.random() * Math.PI;
+      crystal.rotation.x = (this.random() - 0.5) * 0.35;
+      crystal.rotation.z = (this.random() - 0.5) * 0.35;
+      const scale = 0.7 + this.random() * 0.7;
+      crystal.scale.set(scale, scale * (1 + this.random() * 0.5), scale);
       crystal.updateMatrix();
       crystalParts.push(crystalGeo.clone().applyMatrix4(crystal.matrix));
       // Decorative offshoots follow each crystal's existing transform. They
@@ -290,7 +373,7 @@ generateTerrainMesh() {
     fieldGroup.add(oreMesh);
 
     // Glowing point light on ore field
-    const oreLight = new THREE.PointLight(0xffaa00, 0.9, 22);
+    const oreLight = new THREE.PointLight(0xffaa00, 0.5, 15);
     oreLight.position.set(0, 3.5, 0);
     fieldGroup.add(oreLight);
 
@@ -335,14 +418,15 @@ generateTerrainMesh() {
     });
 
     for (let i = 0; i < count; i++) {
-      const rx = cx + (Math.random() - 0.5) * scale * 4;
-      const rz = cz + (Math.random() - 0.5) * scale * 4;
+      const rx = cx + (this.random() - 0.5) * scale * 4;
+      const rz = cz + (this.random() - 0.5) * scale * 4;
       const ry = this.getElevation(rx, rz);
+      if (!this.canScatter(rx, rz, scale * 1.8)) continue;
 
       const rock = new THREE.Mesh(rockShapes[i % rockShapes.length], rockMat);
       rock.position.set(rx, ry + 0.8 * scale, rz);
-      rock.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
-      rock.scale.set(scale * (0.8 + Math.random() * 0.6), scale * (0.6 + Math.random() * 0.5), scale);
+      rock.rotation.set(this.random() * Math.PI, this.random() * Math.PI, 0);
+      rock.scale.set(scale * (0.8 + this.random() * 0.6), scale * (0.6 + this.random() * 0.5), scale);
       rock.castShadow = true;
       rock.receiveShadow = true;
       this.scene.add(rock);
@@ -362,24 +446,34 @@ generateTerrainMesh() {
       { x: 170, z: 85, count: 15, radius: 12 }
     ];
 
+    if (this.start) groveCenters.push(
+      { x: 23, z: 39, count: 14, radius: 9 },
+      { x: 66, z: 26, count: 12, radius: 10 },
+      { x: 69, z: 75, count: 8, radius: 7 }
+    );
     groveCenters.forEach((grove) => {
+      if (this.seed) {
+        grove.x += this.random() * 16 - 8;
+        grove.z += this.random() * 16 - 8;
+      }
       const count = this.biome === 'desert' ? Math.floor(grove.count * 0.45) : grove.count;
       for (let i = 0; i < count; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist = Math.random() * grove.radius;
+        const angle = this.random() * Math.PI * 2;
+        const dist = this.random() * grove.radius;
         const tx = grove.x + Math.cos(angle) * dist;
         const tz = grove.z + Math.sin(angle) * dist;
         if (tx < 6 || tx > this.worldWidth - 6 || tz < 6 || tz > this.worldHeight - 6) continue;
+        if (!this.canScatter(tx, tz, 2.5)) continue;
         const ty = this.getElevation(tx, tz);
         if (ty > 14) continue;
 
         const prop = this.biome === 'desert'
           ? this.createDesertProp()
           : (this.biome === 'snow' ? this.createSnowPine() : this.createTemperateTree());
-        const scale = 0.75 + Math.random() * 0.55;
+        const scale = 0.75 + this.random() * 0.55;
         prop.position.set(tx, ty, tz);
         prop.scale.set(scale, scale, scale);
-        prop.rotation.y = Math.random() * Math.PI * 2;
+        prop.rotation.y = this.random() * Math.PI * 2;
         this.scene.add(prop);
         this.trees.push(prop);
         this.setBlocked(tx, tz, this.biome === 'desert' ? 0.7 : 1.0, true);
@@ -389,8 +483,8 @@ generateTerrainMesh() {
 
   createTemperateTree() {
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x3e2723 });
-    const variation = Math.random();
-    const isPine = Math.random() > .35;
+    const variation = this.random();
+    const isPine = this.random() > .35;
     const leafMat = new THREE.MeshLambertMaterial({ color: isPine
       ? (variation > .5 ? 0x304b36 : 0x3d5940) : 0x536b39 });
     const group = new THREE.Group();
@@ -423,7 +517,7 @@ generateTerrainMesh() {
     const cactusMat = new THREE.MeshLambertMaterial({ color: 0x4a6a3a });
     const deadMat = new THREE.MeshLambertMaterial({ color: 0x6b542e });
     const group = new THREE.Group();
-    if (Math.random() > 0.4) {
+    if (this.random() > 0.4) {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.4, 8), cactusMat);
       stem.position.y = 1.2;
       stem.castShadow = true;
@@ -480,6 +574,66 @@ generateTerrainMesh() {
     return group;
   }
 
+  addDressing() {
+    this.dressing = new THREE.Group();
+    this.scene.add(this.dressing);
+    const snow = this.biome === 'snow', dunes = this.biome === 'desert';
+    const scatter = (geometry, count, colors, scale) => {
+      const batch = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), count);
+      const obj = new THREE.Object3D();
+      for (let i = 0; i < count; i++) {
+        const x = this.random() * this.worldWidth, z = this.random() * this.worldHeight;
+        const size = scale * (.35 + this.random());
+        obj.position.set(x, 0, z);
+        obj.rotation.y = this.random() * Math.PI;
+        obj.scale.set(size, size * (.4 + this.random()), size);
+        obj.updateMatrix();
+        batch.setMatrixAt(i, obj.matrix);
+        batch.setColorAt(i, new THREE.Color(colors[i % colors.length]));
+      }
+      batch.receiveShadow = true;
+      this.dressing.add(batch);
+    };
+    scatter(new THREE.DodecahedronGeometry(.32).scale(1,.5,.7), 1800,
+      snow ? [0x8998a5,0xe3f0ff] : dunes ? [0xa47749,0x8d6040] : [0x7e7655,0x4e523a], 1);
+    const blades = ModelGeometry.merge([-.45, 0, .45].map(angle =>
+      new THREE.ConeGeometry(.1,.65,3).translate(0,.325,0).rotateZ(angle)));
+    scatter(blades, dunes ? 800 : 3300,
+      snow ? [0x819597,0xc1d2dc] : dunes ? [0x9b7934,0x85592b] : [0x485c21,0x87903a,0x394c26], .9);
+
+    // Windblown snow, dust, or pollen around the camera. One draw call.
+    const xyz = new Float32Array((snow ? 950 : 220) * 3);
+    for (let i = 0; i < xyz.length; i += 3) {
+      xyz[i] = this.random()*110 - 55;
+      xyz[i+1] = this.random()*30;
+      xyz[i+2] = this.random()*100 - 50;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(xyz,3));
+    this.weather = new THREE.Points(geo, new THREE.PointsMaterial({
+      color: snow ? 0xf3fdff : 0xffdc90, size: snow ? .25 : .18,
+      transparent: true, opacity: snow ? .62 : .48, depthWrite: false
+    }));
+    this.weather.position.set(this.start.x,0,this.start.z);
+    this.dressing.add(this.weather);
+  }
+
+  updateWeather(delta, cameraTarget) {
+    if (!this.weather) return;
+    const pos = this.weather.position;
+    const a = this.weather.geometry.attributes.position;
+    const dx = pos.x - cameraTarget.x + delta * (this.biome === 'desert' ? 7 : 1.6);
+    const dz = pos.z - cameraTarget.z;
+    const fall = delta * (this.biome === 'snow' ? 4.8 : .85);
+    for (let i = 0; i < a.array.length; i += 3) {
+      a.array[i] = (a.array[i] + dx + 275) % 110 - 55;
+      a.array[i+1] = (a.array[i+1] - fall + 30) % 30;
+      a.array[i+2] = (a.array[i+2] + dz + 250) % 100 - 50;
+    }
+    a.needsUpdate = true;
+    pos.set(cameraTarget.x, 0, cameraTarget.z);
+  }
+
   // Grid coordinates helper
   worldToGrid(wx, wz) {
     const gx = Math.floor(wx / this.tileSize);
@@ -525,7 +679,7 @@ generateTerrainMesh() {
     const vis = Math.max(0.12, ratio);
     ore.mesh.visible = true;
     ore.mesh.scale.set(0.28 + vis * 0.72, 0.18 + vis * 0.82, 0.28 + vis * 0.72);
-    if (ore.light) ore.light.intensity = 0.1 + ratio * 0.7;
+    if (ore.light) ore.light.intensity = 0.1 + ratio * 0.4;
   }
 
   // Find nearest ore node with enough remaining to be worth a trip

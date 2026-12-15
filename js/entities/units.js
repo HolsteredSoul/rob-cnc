@@ -502,6 +502,7 @@ class Unit {
     this.targetEntity = null;
     this.followTarget = null;
     this.order = 'attackMove';
+    this.attackMoveGoal = { x: destX, z: destZ };
     this.setPathTo(destX, destZ, pathfinding);
   }
 
@@ -849,9 +850,11 @@ class Unit {
             break;
           }
         }
+        const pursuing = !!this.targetEntity;
         this.targetEntity = null;
-        if (this.waypoints.length === 0 && gameContext.pathfinding) {
-          this.setPathTo(this.destX, this.destZ, gameContext.pathfinding);
+        if ((pursuing || !this.waypoints.length) && gameContext.pathfinding) {
+          const goal = this.attackMoveGoal || { x: this.destX, z: this.destZ };
+          this.setPathTo(goal.x, goal.z, gameContext.pathfinding);
         }
         break;
       }
@@ -993,39 +996,26 @@ class Unit {
 
   // Harrier Jet special strafing flight run
   updateHarrier(delta, gameContext) {
-    const { entityManager, projectileManager, soundFX } = gameContext;
+    const { projectileManager, soundFX } = gameContext;
 
     // Continuous flight forward
     const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.mesh.rotation.y);
     this.position.addScaledVector(forward, this.speed * delta);
     this.mesh.position.copy(this.position);
 
-    // Acquire or re-target
-    if (!this.targetEntity || !this.targetEntity.isAlive) {
-      this.targetEntity = entityManager.findClosestEnemy(this.position, 60, this.faction);
+    // One support pass through the selected point. Air support leaves the
+    // simulation afterwards so free aircraft cannot accumulate indefinitely.
+    if (this.strikeX == null) return;
+    if (!this.released && this.position.x >= this.strikeX) {
+      this.released = true;
+      const center = this.position.clone();
+      center.x = this.strikeX;
+      projectileManager.spawnAerialBomb(center, this.damage, this);
+      if (soundFX && this.isAudibleToPlayer(gameContext)) soundFX.playJetAirstrike();
     }
-
-    if (this.targetEntity) {
-      const dirToTarget = this.targetEntity.position.clone().sub(this.position);
-      const angle = Math.atan2(dirToTarget.x, dirToTarget.z);
-      this.mesh.rotation.y = THREE.MathUtils.lerp(this.mesh.rotation.y, angle, 4.0 * delta);
-
-      const horizontalDist = Math.hypot(dirToTarget.x, dirToTarget.z);
-
-      // Drop bombs when flying overhead
-      if (horizontalDist < 12 && this.cooldownTimer <= 0) {
-        projectileManager.spawnAerialBomb(this.position.clone(), this.damage, this);
-        this.cooldownTimer = this.attackCooldown;
-        if (soundFX && this.isAudibleToPlayer(gameContext)) soundFX.playJetAirstrike();
-      }
-    } else {
-      // Orbit around battlefield
-      this.mesh.rotation.y += 0.8 * delta;
-    }
-
-    // Keep within map boundaries
-    if (this.position.x < 10 || this.position.x > 190 || this.position.z < 10 || this.position.z > 190) {
-      this.mesh.rotation.y += Math.PI * 0.5 * delta;
+    if (this.position.x > this.strikeX + 55 || this.position.x > gameContext.terrain.worldWidth + 25) {
+      this.departed = true;
+      this.isAlive = false;
     }
   }
 
@@ -1127,6 +1117,9 @@ class Unit {
         if (this.miningTimer >= 1.2) {
           if (economy) {
             economy.addCredits(this.faction, this.cargo);
+            if (this.faction === 'player' && gameContext.entityManager.field) {
+              gameContext.entityManager.field.stats.ore += this.cargo;
+            }
           }
           this.cargo = 0;
           if (this.mesh.userData.oreCargo) {

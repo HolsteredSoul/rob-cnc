@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Command &amp; Conquer: Operation Vanguard</title>
+  <title>Operation Vanguard</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/command.css">
   <script src="lib/three.min.js"></script>
   <script src="js/engine/scene_resources.js"></script>
 </head>
@@ -32,6 +33,7 @@
           <span class="value" id="team-badge-val">BLUE</span>
         </div>
         <span class="tactical-badge touch-only" id="mobile-power"></span>
+        <span id="mission-time"></span>
         <button class="badge-btn" id="btn-pause">Pause</button>
         <button class="badge-btn" id="btn-speed" aria-label="Simulation speed">1×</button>
         <button class="badge-btn" id="btn-menu">&#9776; MENU</button>
@@ -40,13 +42,25 @@
       <!-- Mission Objectives & Tutorial Banner -->
       <div id="mission-objective-bar">
         <div class="objective-header">
-          <span>MISSION DIRECTIVE</span>
+          <span id="operation-label">MISSION DIRECTIVE</span>
           <span id="objective-status">STANDBY</span>
         </div>
         <div class="objective-text" id="objective-text">
           Awaiting deployment orders, Commander.
         </div>
       </div>
+
+      <div id="field-controls" aria-label="Field operations">
+        <div id="outpost-strip"></div>
+        <div id="support-strip">
+          <div class="charge"><strong id="command-points">30</strong> CP<i id="charge-level"></i></div>
+          <button data-support="scan" title="Reveal the area at the center of the camera for 14 seconds">Scan <b>30</b></button>
+          <button data-support="drop" title="Drop two soldiers at your nearest secure outpost or HQ">Airlift <b>75</b></button>
+        </div>
+        <button id="field-hint"></button>
+      </div>
+      <button id="btn-field" class="badge-btn touch-only" aria-expanded="false">Ops</button>
+      <div id="site-labels"></div>
 
       <!-- Radio Audio / Event Notification Feed -->
       <div id="radio-feed"></div>
@@ -64,6 +78,7 @@
       <div id="mobile-more" class="touch-panel" hidden aria-label="Squad commands">
         <button data-quick="visible">Visible army</button><button data-quick="all">All army</button>
         <button data-quick="harvesters">Idle harvesters</button><button id="btn-return">Return cargo</button>
+        <button data-formation>Formation • Box</button>
         <button data-touch-mode="escort">Escort</button><button data-touch-mode="rally">Rally point</button>
         <button data-touch-mode="repair">Repair</button><button data-touch-mode="sell">Sell</button>
         <button data-touch-mode="airstrike" id="btn-touch-airstrike">Airstrike</button>
@@ -104,6 +119,7 @@
           <button class="action-btn stance-btn active" data-stance="guard" title="Defend position, then return">GRD</button>
           <button class="action-btn stance-btn" data-stance="holdground" title="Hold ground without moving">HLD</button>
           <button class="action-btn stance-btn" data-stance="holdfire" title="Do not fire unless ordered">HLF</button>
+          <button class="action-btn" data-formation title="Cycle formation for the next move order (F)">Formation • Box</button>
         </div>
       </div>
 
@@ -114,7 +130,7 @@
       <button class="touch-only" id="btn-close-drawer">Close panel</button>
       
       <!-- Radar Screen Container -->
-      <div id="radar-container">
+      <div id="radar-container" title="Left-click to pan • Right-click to move • Shift + right-click to attack-move">
         <canvas id="minimap-canvas" width="220" height="200"></canvas>
         <div class="radar-overlay-static"></div>
         <div id="radar-offline-msg">
@@ -176,80 +192,73 @@
   <!-- =====================================================================
        PRE-GAME LOBBY (shown immediately on load)
        ===================================================================== -->
-  <div class="modal-overlay" id="modal-lobby">
-    <div class="cnc-modal cnc-modal-wide">
-      <div class="cnc-modal-header" style="flex-direction:column; align-items:flex-start; gap:4px;">
-        <div class="cnc-modal-title" style="font-size:20px; letter-spacing:4px;">&#9876; OPERATION VANGUARD</div>
-        <div style="font-size:10px; color:#5a7a8a; letter-spacing:2px;">COMMAND &amp; CONQUER: TACTICAL RTS</div>
-      </div>
-      <div class="cnc-modal-body">
-
-        <!-- STEP 1: Faction / Team Selection -->
-        <div class="lobby-section-label">1. SELECT YOUR FACTION</div>
-        <div class="team-selector">
-          <div class="team-card team-blue selected" id="team-blue" data-team="blue">
-            <canvas class="team-cameo" data-faction="blue" width="72" height="72"></canvas>
-            <div class="team-name" style="color:#00b0ff;">BLUE FORCE</div>
-            <div class="team-desc">Global Defense Initiative<br>Heavy armor &amp; precision strikes</div>
-          </div>
-          <div class="team-card team-red" id="team-red" data-team="red">
-            <canvas class="team-cameo" data-faction="red" width="72" height="72"></canvas>
-            <div class="team-name" style="color:#ff3333;">RED FORCE</div>
-            <div class="team-desc">Brotherhood of Nod<br>Speed, stealth &amp; terror tactics</div>
-          </div>
+    <div class="modal-overlay" id="modal-lobby" role="dialog" aria-modal="true" aria-label="Operation Vanguard">
+    <div class="theater-art" aria-hidden="true"></div>
+    <div class="deployment">
+      <header class="wordmark">
+        <svg viewBox="0 0 74 70" aria-hidden="true" fill="currentColor">
+          <path d="M0 5h16l21 37L58 5h16L37 69zM22 5h30l-7 12H29z"/>
+        </svg>
+        <div><span>Operation</span><h1>Vanguard</h1></div>
+      </header>
+      <section>
+        <h2>Mission</h2>
+        <div class="theaters">
+          <button class="mission-card selected" data-mission="0"><i></i><span><small>01 &nbsp; / &nbsp; Temperate</small>Foothold</span><b>Tutorial</b></button>
+          <button class="mission-card" data-mission="1"><i></i><span><small>02 &nbsp; / &nbsp; Desert</small>Canyon Clash</span><b>Armor</b></button>
+          <button class="mission-card" data-mission="2"><i></i><span><small>03 &nbsp; / &nbsp; Arctic</small>Air Superiority</span><b>All out</b></button>
         </div>
-
-        <!-- STEP 2: Difficulty -->
-        <div class="lobby-section-label" style="margin-top:18px;">2. AI COMMANDER DIFFICULTY</div>
-        <div class="difficulty-selector">
-          <div class="diff-btn selected" data-diff="easy">EASY<br><small style="font-weight:normal;font-size:9px;">Casual</small></div>
-          <div class="diff-btn" data-diff="medium">MEDIUM<br><small style="font-weight:normal;font-size:9px;">Tactical</small></div>
-          <div class="diff-btn" data-diff="hard">HARD<br><small style="font-weight:normal;font-size:9px;">Relentless</small></div>
+      </section>
+      <section>
+        <h2>Faction</h2>
+        <div class="forces">
+          <button class="team-card selected" id="team-blue" data-team="blue">
+            <svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M18 1 34 7l-3 17-13 11-13-11L2 7zM8 11l1 7 9-5 9 5 1-7-10-5zm2 10 8 8 8-8-8-5z" fill-rule="evenodd"/></svg>
+            <span>Blue Force<small>+15% ground HP</small></span>
+          </button>
+          <button class="team-card" id="team-red" data-team="red">
+            <svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M18 1 3 25l12-3-2 13 20-24-13 4 4-10z"/></svg>
+            <span>Red Force<small>+15% ground speed</small></span>
+          </button>
         </div>
-
-        <!-- STEP 3: Mission / Map -->
-        <div class="lobby-section-label" style="margin-top:18px;">3. DEPLOYMENT THEATER (MAP)</div>
-
-        <div class="mission-card selected" data-mission="0">
-          <div class="mission-card-title">
-            <span>MISSION 1 &mdash; OPERATION FOOTHOLD</span>
-            <span class="mission-difficulty-tag" style="background:#1a3020; color:#33ff33;">TUTORIAL BASE</span>
-          </div>
-          <div class="mission-card-desc">Temperate sector. Build base, harvest ore, train troops, destroy the enemy outpost. Step-by-step guidance included.</div>
+      </section>
+      <section>
+        <h2>Difficulty</h2>
+        <div class="challenge">
+          <button class="diff-btn selected" data-diff="easy">Easy</button>
+          <button class="diff-btn" data-diff="medium">Medium</button>
+          <button class="diff-btn" data-diff="hard">Hard</button>
         </div>
-
-        <div class="mission-card" data-mission="1">
-          <div class="mission-card-title">
-            <span>MISSION 2 &mdash; CANYON CLASH</span>
-            <span class="mission-difficulty-tag" style="background:#2d2810; color:#ffaa00;">ARMOR COMBAT</span>
-          </div>
-          <div class="mission-card-desc">Desert canyon warfare. War Factory unlocked &mdash; build Battle Tanks and clash over central ore basins.</div>
-        </div>
-
-        <div class="mission-card" data-mission="2">
-          <div class="mission-card-title">
-            <span>MISSION 3 &mdash; AIR SUPERIORITY</span>
-            <span class="mission-difficulty-tag" style="background:#2a1010; color:#ff3333;">TOTAL WAR</span>
-          </div>
-          <div class="mission-card-desc">Frozen tundra total warfare. Full tech tree: Helicopters, Harrier Jets, Laser Obelisks. Eliminate all enemy structures.</div>
-        </div>
-
-      </div>
-      <div class="cnc-modal-footer" style="justify-content:space-between; align-items:center;">
-        <div style="font-size:11px; color:#4a6a7a; letter-spacing:1px;">SELECT FACTION &bull; MISSION &bull; DIFFICULTY</div>
-        <button class="cnc-btn cnc-btn-primary" id="btn-deploy-forces" style="font-size:14px; padding:12px 30px; letter-spacing:2px;">&#9876; DEPLOY FORCES</button>
-      </div>
+      </section>
+      <button id="btn-deploy-forces">Deploy forces <svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="4" aria-hidden="true"><path d="m4 2 9 10-9 10m11-20 9 10-9 10m11-20 9 10-9 10"/></svg></button>
     </div>
+    <aside class="briefing" aria-live="polite">
+      <div class="intel-line"><span id="mission-number"></span><span id="starting-funds"></span></div>
+      <h2 id="mission-name"></h2>
+      <p id="mission-brief"></p>
+      <div class="map-options">
+        <button id="shuffle-map" title="Generate a new layout of outposts, rocks and woodland">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 5h5l10 14h5m-4-4 4 4-4 4M2 19h5l3-4m4-6 3-4h5m-4-4 4 4-4 4"/></svg>Shuffle terrain
+        </button>
+        <label class="map-seed">Map <input id="map-code" aria-label="Terrain seed" inputmode="numeric" maxlength="4" value="0000" title="Enter a four-digit terrain seed. 0000 restores the original map."></label><span id="personal-best"></span>
+      </div>
+    </aside>
   </div>
 
   <!-- In-game Tactical Menu Modal -->
   <div class="modal-overlay hidden" id="modal-mission-select">
     <div class="cnc-modal">
       <div class="cnc-modal-header">
-        <span class="cnc-modal-title">TACTICAL MISSION ARCHIVES</span>
+        <span class="cnc-modal-title">Mission paused</span>
       </div>
       <div class="cnc-modal-body">
         
+        <details class="guide">
+          <summary>Field guide &amp; controls</summary>
+          <p>Move ground troops into a ring for 8 seconds. More troops or an engineer speed up capture. Clear the enemy first to restore benefits. Aircraft and harvesters cannot capture.</p>
+          <p>Each outpost adds 0.6 command points per second. Scan reveals the camera area for 14 seconds. Airlift sends two soldiers to the closest secure site or HQ. Losing the landing zone refunds the cost.</p>
+          <p>Press Q for your army and F to cycle formations. Click a letter to focus an outpost, then use Send squad. Shift + right-click to attack-move. Press H for home. On touchscreens, use Ops for outposts and More for formations.</p>
+        </details>
         <div class="mission-card selected" data-mission="0">
           <div class="mission-card-title">
             <span>MISSION 1: OPERATION FOOTHOLD (TUTORIAL)</span>
@@ -297,8 +306,7 @@
         <span class="cnc-modal-title victory-header">MISSION ACCOMPLISHED</span>
       </div>
       <div class="cnc-modal-body">
-        <p style="font-size:15px; margin-bottom:12px; color:#fff;">Outstanding work, Commander!</p>
-        <p style="font-size:13px; color:#9bb0be; line-height:1.5;">All primary hostiles neutralized. Battlefield sector secured.</p>
+        <div class="debrief" id="victory-report"></div>
       </div>
       <div class="cnc-modal-footer">
         <button class="cnc-btn" id="btn-victory-lobby">&#8592; RETURN TO LOBBY</button>
@@ -314,8 +322,7 @@
         <span class="cnc-modal-title defeat-header">MISSION FAILED</span>
       </div>
       <div class="cnc-modal-body">
-        <p style="font-size:15px; margin-bottom:12px; color:#ff9999;">Base overrun by hostile forces.</p>
-        <p style="font-size:13px; color:#9bb0be; line-height:1.5;">Command Center compromised. Regroup and retry.</p>
+        <div class="debrief" id="defeat-report"></div>
       </div>
       <div class="cnc-modal-footer">
         <button class="cnc-btn" id="btn-defeat-lobby">&#8592; RETURN TO LOBBY</button>
@@ -341,9 +348,11 @@
   <script src="js/engine/input.js"></script>
   <script src="js/economy/economy.js"></script>
   <script src="js/ai/skirmish_ai.js"></script>
+  <script src="js/levels/field_operations.js"></script>
   <script src="js/levels/mission_levels.js"></script>
   <script src="js/ui/minimap.js"></script>
   <script src="js/ui/icons.js"></script>
+  <script src="js/ui/field_hud.js"></script>
   <script src="js/ui/hud.js"></script>
   <script src="js/main.js"></script>
 </body>

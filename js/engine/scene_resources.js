@@ -14,6 +14,7 @@ class SceneResources {
       if (!root || (root.userData && root.userData.__resourcesDisposed)) return;
       if (root.userData) root.userData.__resourcesDisposed = true;
       root.traverse((object) => {
+        if (object.isInstancedMesh) object.dispose();
         // THREE.Sprite uses a renderer-owned shared quad geometry.  Its
         // material and map are still owned by the effect, but never its geo.
         if (object.geometry && !object.isSprite && !keep.has(object.geometry)) geometries.add(object.geometry);

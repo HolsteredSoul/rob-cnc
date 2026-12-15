@@ -356,6 +356,7 @@ async function runWithPlaywright(logLines) {
   let browser;
   try {
     browser = await playwright.chromium.launch({
+      channel: process.env.CNC_BROWSER_CHANNEL || undefined,
       headless: true,
       args: [
         '--use-gl=angle',

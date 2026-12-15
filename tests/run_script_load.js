@@ -155,6 +155,48 @@ try {
   );
   console.log('radar panFromClient: ok');
 
+  // Two completed producers train concurrently. Cancelling a fresh order
+  // should preserve the progress of both active orders.
+  const em = ctx.entityManager;
+  const first = em.spawnBuilding('barracks','player',20,34,{complete:true});
+  const second = em.spawnBuilding('barracks','player',24,34,{complete:true});
+  const item = { type:'machine_gunner', spec:sandbox.UNIT_SPECS.machine_gunner, isBuilding:false };
+  const funds = ctx.economy.credits.player;
+  ctx.hud.onBuildCardClicked(item);
+  ctx.hud.onBuildCardClicked(item);
+  assert(first.productionQueue.length === 1 && second.productionQueue.length === 1, 'second producer left idle');
+  first.updateProduction(1,ctx,true);
+  second.updateProduction(1,ctx,true);
+  ctx.hud.onBuildCardClicked(item);
+  ctx.hud.onBuildCardCancel(item);
+  assert(first.currentProduction && second.currentProduction && !first.productionQueue.length &&
+    !second.productionQueue.length && ctx.economy.credits.player === funds-2*item.spec.cost, 'queue cancellation lost work or funds');
+  console.log('parallel production and refund: ok');
+
+  const battery = em.spawnBuilding('energy_storage','player',17,35,{complete:true});
+  ctx.economy.update(0,em,null);
+  em.field.update(.05);
+  assert(em.field.capacity === 100, 'storage active during blackout');
+  em.spawnBuilding('power_plant','player',32,29,{complete:true});
+  ctx.economy.update(0,em,null);
+  em.field.update(.05);
+  assert(em.field.capacity === 125 && em.field.rate > .5, 'powered storage did not boost support');
+  battery.takeDamage(battery.maxHp+1);
+  ctx.economy.update(0,em,null);
+  em.field.update(.05);
+  assert(em.field.capacity === 100, 'destroyed bank retained bonus');
+  console.log('storage completion, power and destruction: ok');
+
+  renderer.getGroundIntersection = () => new sandbox.THREE.Vector3(90,0,90);
+  ctx.inputManager.executeAirstrikeAtMouse(100,100);
+  ctx.inputManager.executeAirstrikeAtMouse(100,100);
+  const jets = em.getPlayerUnits().filter(u => u.type === 'harrier_jet');
+  assert(jets.length === 1 && em.field.strikeCooldown > 0, 'airstrike cooldown not applied');
+  for (let i = 0; i < 65; i++) jets[0].update(.1,ctx);
+  const drops = ctx.projectileManager.projectiles.filter(p => p.type === 'bomb');
+  assert(drops.length === 1 && drops[0].pos.x === 90 && !jets[0].isAlive, 'airstrike missed point or failed to exit');
+  console.log('single air support pass and recharge: ok');
+
   console.log('SCRIPT_LOAD_OK');
   process.exit(0);
 } catch (err) {
