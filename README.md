@@ -6,7 +6,7 @@ Build a base, mine ore and take control of three contested outposts in a browser
 
 Agents continuing this repo: read [`AGENTS.md`](AGENTS.md) first.
 
-Balance playtests (no tuning until the sheet has data): [`docs/balance-testing.md`](docs/balance-testing.md). Open bugs + ladder: [`docs/TODO.md`](docs/TODO.md).
+Use the [balance playtest plan](docs/balance-testing.md) for the six mission and difficulty combinations, outstanding manual checks and session records. The [briefing artwork notes](docs/briefing-art.md) document the three original backgrounds.
 
 ---
 
@@ -167,9 +167,12 @@ npm run test:mobile
 npm run test:launch
 npm run test:field
 npm run test:hangar
+npm run benchmark:entities
 ```
 
-The launch and field tests use Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running them. The field test exercises desktop and emulated touch controls across all three missions and writes review images to `output/playwright/field`.
+The launch, field and hangar tests use Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running them. The field test exercises desktop and emulated touch controls across all three missions and writes review images to `output/playwright/field`.
+
+With the server running, open the [visual effects test page](http://127.0.0.1:8000/tests/visual_effects.html) to pause or slow effects and inspect resource counts. The entity benchmark measures CPU time for unit separation and targeting. Rendering and pathfinding are outside its scope.
 
 After changing models, run `npm run build:portraits` to regenerate `assets/portraits.webp` from the in-game meshes for both teams.
 The hangar test captures each model at 1536 × 960 in `output/playwright/closeups` and checks motion, framing, controls and deployment.

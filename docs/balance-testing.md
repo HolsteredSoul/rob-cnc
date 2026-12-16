@@ -1,10 +1,12 @@
 # Game balance testing plan
 
-No code in this pass. This is a playtest protocol so later tuning has numbers instead of vibes. Mechanics stay C&C-like: harvest → credits, power deficit slows production and offlines radar/turrets, HQ death wins M1/M2, M3 is destroy-all.
+Record one mission and difficulty per session using the [result sheet](#result-sheet). Missions 1 and 2 end when the enemy HQ falls. Mission 3 requires destroying all enemy structures.
 
-Open playtest bugs and the ladder checklist live in [`docs/TODO.md`](TODO.md).
+## Outstanding manual checks
 
-Record each session in a copy of the sheet at the bottom. One mission + one difficulty per session.
+- Play each of the six combinations below before retuning health or costs. The [simulation results](#sim-ladder-pass-2026-09-16-local) cover a compressed Mission 1 assault and mission loading for the other five combinations.
+- Complete Mission 1 using only touch controls. The previous browser playthrough reached the assault and ended in defeat.
+- Test a representative battle in Safari on an iPhone, in an Android browser and on a tablet. Record sustained frame rate against the 30 FPS target, heat and battery use. Browser emulation covers controls and layout only.
 
 ## What we are measuring
 
@@ -141,8 +143,6 @@ If the numbers above feel wrong but the systems work, that is **balance** — pu
 - Multiplayer
 - Recosting the whole tree in one pass
 
-## Result sheet (copy per session)
-
 ## Sim ladder pass (2026-09-16, local)
 
 Not a wall-clock commander session. Driven through shipped managers in `tests/run_sim_tests.js` (real harvest/combat/mission load). Use this as session 1 numbers; play T1 Easy yourself before changing HP/cost.
@@ -186,7 +186,7 @@ Bugs (repro):
 
 T2–T6: each cell loads (credits, HQ both sides, starter army, winRule, AI difficulty). T4 hard has `harassHarvesters`. T6 hard has air production + `destroy_all`.
 
----
+## Result sheet
 
 ```
 Date:

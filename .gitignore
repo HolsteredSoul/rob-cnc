@@ -2,13 +2,11 @@ node.msi
 node_modules/
 __pycache__/
 .playwright-mcp/
+.playwright-cli/
+output/playwright/
 .claude/
 tests/_scratch/
 *.log
 Thumbs.db
 Desktop.ini
 .DS_Store
-
-
-.playwright-cli/
-output/playwright/
