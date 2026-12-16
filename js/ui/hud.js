@@ -58,8 +58,137 @@ class HUD {
     this.initDOMReferences();
     this.initEventListeners();
     this.initTouchControls();
+    this.initSquadTools();
+    document.getElementById('portrait-sheet')?.addEventListener('load', () => {
+      for (const card of document.querySelectorAll('.build-card')) {
+        HudIcons.paint(card.querySelector('canvas'), card.dataset.type, { team: this.ctx.playerTeam });
+      }
+    }, {once:true});
 
     this.refreshBuildCards();
+  }
+
+  initSquadTools() {
+    const { entityManager: em, inputManager, renderer } = this.ctx;
+    const tools = document.getElementById('squad-tools');
+    if (!tools) return;
+    // A pointer click should leave hotkeys active. Preserve keyboard focus
+    // when tabbing through buttons and build cards.
+    document.getElementById('game-container').addEventListener('click', e => {
+      if (e.detail) e.target.closest('button, .build-card')?.blur();
+    });
+    document.getElementById('focus-base').addEventListener('click', () => {
+      const base = em.getPlayerBuildings().find(b => b.type === 'command_center');
+      if (base) renderer.panTo(base.position.x, base.position.z);
+    });
+    this.focusSquad = document.getElementById('focus-squad');
+    this.focusSquad.addEventListener('click', () => {
+      const group = em.selectedBuilding ? [em.selectedBuilding] : em.selectedUnits;
+      if (!group.length) return;
+      const sum = key => group.reduce((n,u) => n + u.position[key], 0);
+      renderer.panTo(sum('x') / group.length, sum('z') / group.length);
+    });
+    this.stopSquad = document.getElementById('halt-squad');
+    this.stopSquad.addEventListener('click', () => inputManager.stopSelected());
+    this.slots = [1, 2, 3].map(n => {
+      const button = document.createElement('button');
+      button.innerHTML = `<kbd>${n}</kbd><b>+</b>`;
+      button.addEventListener('click', event => {
+        const filled = em.controlGroups[n]?.some(u => u.isAlive);
+        if (filled && !event.shiftKey) {
+          em.selectControlGroup(n);
+          this.ctx.soundFX?.playSelect();
+        } else if (em.selectedUnits.every(u => u.faction === 'player') && em.assignControlGroup(n)) {
+          this.showCommandFeedback('Group ' + n + ' saved');
+        } else {
+          this.showCommandFeedback('Select friendly units to save a group');
+        }
+      });
+      document.getElementById('group-slots').appendChild(button);
+      return button;
+    });
+    this.jobs = document.getElementById('production-strip');
+    this.jobIndex = 0;
+    this.jobs.addEventListener('click', event => {
+      const action = event.target.closest('button')?.dataset.job;
+      if (!action || !this.job) return;
+      const { building, type, unit } = this.job;
+      if (action === 'next') { this.jobIndex++; this.job = null; }
+      if (action === 'cancel' && unit) this.onBuildCardCancel({type});
+      if (action === 'focus' && building.isAlive && building.faction === 'player') {
+        renderer.panTo(building.position.x, building.position.z);
+        em.selectSingle(building);
+      }
+      this.updateJobs(em.getPlayerBuildings());
+    });
+  }
+
+  updateSquadTools() {
+    if (!this.slots) return;
+    const em = this.ctx.entityManager;
+    const units = em.selectedUnits;
+    this.focusSquad.disabled = !units.length && !em.selectedBuilding;
+    this.stopSquad.disabled = this.ctx.paused || !units.length || units.some(u => u.faction !== 'player');
+    const size = em.getPlayerUnits().filter(u => u.spec.damage && u.type !== 'harrier_jet').length;
+    document.getElementById('army-size').textContent = size;
+    const depot = em.field?.sites.some(s => s.type === 'depot' && s.owner === 'player' && !s.contested);
+    document.getElementById('depot-rate').textContent = depot ? '+$12/s' : '';
+    this.slots.forEach((button,i) => {
+      const group = (em.controlGroups[i + 1] || []).filter(u => u.isAlive);
+      button.querySelector('b').textContent = group.length || '+';
+      button.title = group.length ? `Recall group ${i + 1} · Shift-click to replace` : `Save selection as group ${i + 1}`;
+      button.classList.toggle('current', group.length > 0 && units.length === group.length && group.every(u => u.selected));
+    });
+  }
+
+  // Keep active sites and queued unit types reachable from every category.
+  updateJobs(buildings) {
+    if (!this.jobs) return;
+    const list = [];
+    const queued = new Map();
+    for (const b of buildings) {
+      if (b.isBuilding) {
+        list.push({ building: b, type: b.type, name: b.name, progress: b.constructionProgress });
+        continue;
+      }
+      if (!b.isProducer) continue;
+      for (const type of [b.currentProduction, ...b.productionQueue]) {
+        if (!type) continue;
+        if (!queued.has(type)) queued.set(type, { building: b, type, name: UNIT_SPECS[type].name, count: 0, unit: true, progress: 0 });
+        const job = queued.get(type);
+        job.count++;
+        if (b.currentProduction === type && b.productionProgress >= job.progress) {
+          job.progress = b.productionProgress;
+          job.building = b;
+        }
+      }
+    }
+    list.push(...queued.values());
+    this.jobs.hidden = !list.length;
+    // Keep the order under the pointer stable when another producer finishes.
+    const keep = this.job ? list.findIndex(job => job.type === this.job.type &&
+      (job.unit || job.building === this.job.building)) : -1;
+    this.jobIndex = keep === -1 ? this.jobIndex % (list.length || 1) : keep;
+    const job = list[this.jobIndex];
+    this.job = job;
+    if (!job) return;
+    const pct = Math.floor(job.progress * 100);
+    const description = job.name + (job.count > 1 ? ' ×' + job.count : '');
+    if (!this.jobs.firstElementChild) {
+      this.jobs.innerHTML = '<button data-job="focus" title="Find on the map"><span></span><strong></strong><i></i></button>' +
+        '<button data-job="cancel" title="Cancel one unit and refund its cost">×</button>' +
+        '<button data-job="next" title="Next production order"></button>';
+    }
+    this.jobs.querySelector('span').textContent = description;
+    this.jobs.querySelector('strong').textContent = job.unit && !job.progress ? 'Queued' : pct + '%';
+    this.jobs.querySelector('i').style.width = pct + '%';
+    const cancel = this.jobs.querySelector('[data-job="cancel"]');
+    cancel.hidden = !job.unit;
+    cancel.disabled = this.ctx.paused;
+    cancel.setAttribute('aria-label', 'Cancel one ' + job.name);
+    const next = this.jobs.querySelector('[data-job="next"]');
+    next.hidden = list.length === 1;
+    next.textContent = (this.jobIndex + 1) + '/' + list.length + ' ›';
   }
 
   initTouchControls() {
@@ -412,7 +541,8 @@ class HUD {
     if (this.btnAirstrike) {
       const wait = Math.ceil(entityManager.field?.strikeCooldown || 0);
       this.btnAirstrike.disabled = !radarReady || wait > 0;
-      this.btnAirstrike.textContent = wait ? 'AIR ' + wait + 's' : 'AIRSTRIKE';
+      const label = this.btnAirstrike.querySelector('span') || this.btnAirstrike;
+      label.textContent = wait ? 'Air ' + wait + 's' : 'Airstrike';
       this.btnAirstrike.title = radarReady ? 'Single pass at the chosen point • 45s recharge' : 'Requires a complete, powered Radar Facility';
       if (!radarReady && this.ctx.inputManager && this.ctx.inputManager.commandMode === 'airstrike') {
         this.ctx.inputManager.setCommandMode('normal');
@@ -426,11 +556,12 @@ class HUD {
     if (this.objectiveStatusEl) {
       if (missionManager.isMissionCompleted) this.objectiveStatusEl.textContent = 'COMPLETE';
       else if (missionManager.isMissionFailed) this.objectiveStatusEl.textContent = 'FAILED';
-      else this.objectiveStatusEl.textContent = 'ACTIVE';
+      else this.objectiveStatusEl.textContent = this.ctx.paused ? 'PAUSED' : 'ACTIVE';
     }
 
     // 5. Update Selection Card
     this.updateSelectionCard();
+    this.updateSquadTools();
 
     // 6. Update Build Queues & Progress on cards
     this.updateBuildCardsProgress();
@@ -503,20 +634,19 @@ class HUD {
       if (iconWrap && typeof document !== 'undefined' && document.createElement) {
         const cameo = document.createElement('canvas');
         cameo.className = 'cameo-icon';
-        cameo.width = 56;
-        cameo.height = 56;
+        cameo.width = cameo.height = 160;
         iconWrap.appendChild(cameo);
         if (typeof HudIcons !== 'undefined') {
-          HudIcons.paint(cameo, item.type, { team: this.ctx.playerTeam || 'blue' });
+          HudIcons.paint(cameo, item.type, { team: this.ctx.playerTeam });
         }
       }
 
-      card.addEventListener('click', () => this.onBuildCardClicked(item));
+      card.addEventListener('click', e => this.onBuildCardClicked(item, e.shiftKey ? 5 : 1));
       card.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          this.onBuildCardClicked(item);
+          this.onBuildCardClicked(item, e.shiftKey ? 5 : 1);
         }
       });
       card.addEventListener('mouseenter', (e) => this.showBuildTooltip(item, e.clientX, e.clientY));
@@ -593,7 +723,8 @@ class HUD {
       } else if (!affordable) {
         desc.textContent = `Insufficient funds: need $${spec.cost}.`;
       } else {
-        desc.textContent = HUD.roles[item.type] || spec.name;
+        desc.textContent = (HUD.roles[item.type] || spec.name) +
+          (item.isBuilding ? '' : ' Shift-click to queue up to five.');
       }
     }
     const detail = [];
@@ -608,7 +739,9 @@ class HUD {
     const rect = this.tooltipEl.getBoundingClientRect ? this.tooltipEl.getBoundingClientRect() : { width: 240, height: 70 };
     const maxX = Math.max(pad, (window.innerWidth || 1024) - rect.width - pad);
     const maxY = Math.max(pad, (window.innerHeight || 768) - rect.height - pad);
-    this.tooltipEl.style.left = `${Math.min(maxX, Math.max(pad, (clientX || 0) + 14))}px`;
+    const sidebar = document.getElementById('sidebar');
+    const edge = sidebar?.getBoundingClientRect?.().left || clientX || 0;
+    this.tooltipEl.style.left = `${Math.min(maxX, Math.max(pad, edge - rect.width - pad))}px`;
     this.tooltipEl.style.top = `${Math.min(maxY, Math.max(pad, (clientY || 0) + 14))}px`;
   }
 
@@ -616,46 +749,40 @@ class HUD {
     if (this.tooltipEl) this.tooltipEl.style.display = 'none';
   }
 
-  onBuildCardClicked(item) {
+  onBuildCardClicked(item, amount = 1) {
     if (this.ctx.paused) { this.showCommandFeedback("Resume to build or train"); return; }
     const playerBuildings = this.ctx.entityManager.getPlayerBuildings();
     const isUnlocked = TechTree.isUnlocked(item.type, playerBuildings);
     if (!isUnlocked) {
+      const missing = TechTree.REQUIREMENTS[item.type].filter(type => !TechTree.hasBuilding(playerBuildings, type));
+      this.showCommandFeedback('Requires ' + missing.map(type => BUILDING_SPECS[type].name).join(' + '));
       if (this.ctx.soundFX) this.ctx.soundFX.playAlert();
       return;
     }
 
-    const { economy, inputManager, entityManager, soundFX } = this.ctx;
+    const { economy, inputManager, soundFX } = this.ctx;
+    if (!economy.canAfford('player', item.spec.cost)) {
+      this.showCommandFeedback('Need $' + Math.ceil(item.spec.cost - economy.credits.player) + ' more');
+      soundFX?.playAlert();
+      return;
+    }
 
     if (item.isBuilding) {
       // Direct placement mode for structures
-      if (economy.canAfford('player', item.spec.cost)) {
-        inputManager.startBuildingPlacement(item.type);
-      } else {
-        if (soundFX) soundFX.playAlert();
-      }
+      inputManager.startBuildingPlacement(item.type);
+      this.hideBuildTooltip();
     } else {
       // Queue training at Barracks or Factory
-      const spec = UNIT_SPECS[item.type];
-      if (!economy.canAfford('player', spec.cost)) {
-        if (soundFX) soundFX.playAlert();
-        return;
+      const facilities = this.producers(item.type, playerBuildings);
+      if (!facilities.length) { soundFX?.playAlert(); return; }
+      let count = 0;
+      while (count < amount && economy.spendCredits('player', item.spec.cost)) {
+        facilities.sort((a,b) => this.queueTime(a) - this.queueTime(b))[0].queueUnit(item.type);
+        count++;
       }
-
-      const facility = this.producers(item.type, playerBuildings)
-        .sort((a,b) => this.queueTime(a) - this.queueTime(b))[0];
-
-      if (facility) {
-        if (economy.spendCredits('player', spec.cost)) {
-          facility.queueUnit(item.type);
-          if (soundFX) {
-            soundFX.playClick();
-            soundFX.speak('Training');
-          }
-        }
-      } else {
-        if (soundFX) soundFX.playAlert();
-      }
+      if (amount > 1) this.showCommandFeedback(count + ' × ' + item.spec.name + ' queued');
+      soundFX?.playClick();
+      soundFX?.speak('Training');
     }
   }
 
@@ -693,12 +820,27 @@ class HUD {
   updateBuildCardsProgress() {
     const { entityManager, economy } = this.ctx;
     const playerBuildings = entityManager.getPlayerBuildings();
+    this.updateJobs(playerBuildings);
+    const manager = this.ctx.missionManager;
+    const steps = MISSIONS[manager.currentMissionIndex]?.tutorialSteps;
+    const current = manager.currentStepIndex;
+    const nextType = { build_power: 'power_plant', build_refinery: 'ore_refinery', build_barracks: 'barracks' }[steps?.[current]?.id];
+    const track = document.getElementById('tutorial-track');
+    if (track) {
+      track.hidden = !steps;
+      if (steps && track.dataset.step !== String(current)) {
+        track.dataset.step = String(current);
+        track.innerHTML = steps.map((s,i) => '<i class="' + (i < current ? 'done' : i === current ? 'now' : '') + '"></i>').join('');
+      }
+    }
 
     document.querySelectorAll('.build-card').forEach(card => {
       const type = card.dataset.type;
       const isBuilding = card.dataset.isBuilding === 'true';
       const cost = Number(card.dataset.cost || 0);
       const unlocked = TechTree.isUnlocked(type, playerBuildings);
+      card.classList.toggle('suggested', type === nextType && unlocked && !playerBuildings.some(b => b.type === type));
+      card.classList.toggle('placing', this.ctx.inputManager.placementBuildingType === type);
       card.classList.toggle('locked', !unlocked);
       card.classList.toggle('unaffordable', unlocked && !economy.canAfford('player', cost));
       card.setAttribute('aria-disabled', String(!unlocked || !economy.canAfford('player', cost)));
@@ -751,7 +893,15 @@ class HUD {
   // Bottom selection HUD card
   updateSelectionCard() {
     const em = this.ctx.entityManager;
-    if (this.ctx.inputManager && [...em.selectedUnits, em.selectedBuilding].some(e => e && !this.ctx.inputManager.isEntityVisible(e))) em.clearSelection();
+    // Projectile hits land after the entity cleanup phase. Remove only the
+    // casualties this frame so the surviving squad can still receive orders.
+    if (this.ctx.inputManager) {
+      for (let i = em.selectedUnits.length - 1; i >= 0; i--) {
+        const unit = em.selectedUnits[i];
+        if (!this.ctx.inputManager.isEntityVisible(unit)) em.deselectUnit(unit);
+      }
+      if (em.selectedBuilding && !this.ctx.inputManager.isEntityVisible(em.selectedBuilding)) em.clearSelection();
+    }
     const { selectedUnits, selectedBuilding } = this.ctx.entityManager;
     if (!this.selectionCardEl) return;
 
@@ -788,7 +938,7 @@ class HUD {
       hpFillEl.className = hpPercent < 30 ? 'hp-bar-fill low' : (hpPercent < 60 ? 'hp-bar-fill medium' : 'hp-bar-fill');
 
       if (portraitEl && typeof HudIcons !== 'undefined') {
-        HudIcons.paint(portraitEl, primary.type, { team: this.ctx.playerTeam || 'blue' });
+        this.paintSelection(portraitEl, primary);
       }
 
       const rank = primary.rank || 0;
@@ -825,7 +975,7 @@ class HUD {
       hpFillEl.className = hpPercent < 30 ? 'hp-bar-fill low' : (hpPercent < 60 ? 'hp-bar-fill medium' : 'hp-bar-fill');
 
       if (portraitEl && typeof HudIcons !== 'undefined') {
-        HudIcons.paint(portraitEl, b.type, { team: this.ctx.playerTeam || 'blue' });
+        this.paintSelection(portraitEl, b);
       }
       const powerLabel = b.isBuilding
         ? 'OFFLINE'
@@ -840,6 +990,12 @@ class HUD {
 
       stanceRowEl.style.display = 'none';
     }
+  }
+
+  paintSelection(canvas, entity) {
+    const player = this.ctx.playerTeam;
+    const team = entity.faction === 'player' ? player : player === 'blue' ? 'red' : 'blue';
+    HudIcons.paint(canvas, entity.type, { team });
   }
 
   // Radio notification banner

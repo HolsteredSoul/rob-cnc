@@ -197,6 +197,45 @@ try {
   assert(drops.length === 1 && drops[0].pos.x === 90 && !jets[0].isAlive, 'airstrike missed point or failed to exit');
   console.log('single air support pass and recharge: ok');
 
+  // The fixture has no planner DOM. Set the chosen order, then exercise the
+  // actual lobby deployment handler, mission reset and formation pathfinder.
+  ctx.mapSeed = 281;
+  ctx.fieldHUD.opening = 1;
+  const target = sandbox.FieldOperations.layout(sandbox.MISSIONS[0], ctx.mapSeed)[ctx.fieldHUD.opening];
+  // The fixture matches [data-*] selectors broadly, so use the explicit
+  // deploy handler registered after the shared HUD listeners.
+  sandbox.document.getElementById('btn-deploy-forces')._listeners.click.at(-1)({});
+  const starters = em.getPlayerUnits();
+  assert(ctx.missionActive && ctx.fieldHUD.opening === null && !renderer.pointerLocked,
+    'deployment must consume the opening order without stealing the pointer');
+  assert(ctx.missionManager.playerHasMovedUnits && starters.length === sandbox.MISSIONS[0].starterUnits.length &&
+    starters.every(u => u.selected && u.order === 'attackMove' && u.waypoints.length &&
+      Math.hypot(u.destX - target.x, u.destZ - target.z) <= em.field.radius),
+    'starter squad did not receive paths to the planned outpost on the seeded map');
+  console.log('seeded lobby deployment and opening order: ok');
+  starters[0].takeDamage(starters[0].hp);
+  sandbox.hud.updateSelectionCard();
+  assert(em.selectedUnits.length === starters.length - 1 && em.selectedUnits.every(u => u.isAlive && u.selected),
+    'a casualty between simulation and HUD updates should not deselect survivors');
+  console.log('squad selection after casualty: ok');
+
+  const left = em.spawnBuilding('barracks','player',20,34,{complete:true});
+  const right = em.spawnBuilding('barracks','player',24,34,{complete:true});
+  const infantry = Array.from(sandbox.document.querySelectorAll('.build-tab')).find(tab => tab.dataset.tab === 'infantry');
+  infantry._listeners.click[0]({ currentTarget: infantry });
+  const card = Array.from(grid.querySelectorAll('.build-card')).find(c => c.dataset.type === item.type);
+  const cost = item.spec.cost;
+  ctx.economy.credits.player = 4 * cost - 1;
+  card._listeners.click[0]({ shiftKey: true });
+  assert(ctx.economy.credits.player === cost - 1 && left.productionQueue.length + right.productionQueue.length === 3 &&
+    left.productionQueue.length && right.productionQueue.length, 'Shift-click missed the credit limit or left a producer idle');
+  ctx.economy.credits.player = 6 * cost;
+  card._listeners.click[0]({ shiftKey: true });
+  assert(ctx.economy.credits.player === cost && [left, right].every(b =>
+    b.productionQueue.length === 4 && b.productionQueue.every(type => type === item.type)),
+    'Shift-click must cap each batch at five and balance the two queues');
+  console.log('Shift-click batch size, affordability and producer spread: ok');
+
   console.log('SCRIPT_LOAD_OK');
   process.exit(0);
 } catch (err) {

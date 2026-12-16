@@ -57,6 +57,7 @@ class InputManager {
     window.addEventListener('mousemove', (e) => this.onMouseMove(e));
     window.addEventListener('mouseup', (e) => this.onMouseUp(e));
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
+    document.addEventListener('pointerlockchange', () => this.setVirtualHover(null));
   }
 
   getPointer(e) {
@@ -68,7 +69,7 @@ class InputManager {
 
   isHudTarget(el) {
     if (!el || !el.closest) return false;
-    return !!el.closest('#sidebar, #top-tactical-bar, #selection-card, #mission-objective-bar, #field-controls, .modal-overlay, #pointer-lock-hint, button, .build-card, .build-tab, .cmd-mode-btn, #mobile-controls, #mobile-more, #placement-controls, #rotate-prompt, #command-feedback');
+    return !!el.closest('#sidebar, #top-tactical-bar, #selection-card, #mission-objective-bar, #field-controls, #squad-tools, #production-strip, .modal-overlay, #pointer-lock-hint, button, .build-card, .build-tab, .cmd-mode-btn, #mobile-controls, #mobile-more, #placement-controls, #rotate-prompt, #command-feedback');
   }
 
   hitUiAt(x, y) {
@@ -76,6 +77,17 @@ class InputManager {
     const el = document.elementFromPoint(x, y);
     if (this.isHudTarget(el)) return el;
     return null;
+  }
+
+  hudControl(element) {
+    return element?.closest('button, .build-card, .build-tab, .cmd-mode-btn, .stance-btn, .action-btn, .team-card, .mission-card, .diff-btn, .badge-btn');
+  }
+
+  setVirtualHover(control) {
+    if (this.virtualHover === control) return;
+    this.virtualHover?.classList.remove('virtual-hover');
+    this.virtualHover = control;
+    control?.classList.add('virtual-hover');
   }
 
   onMouseDown(e) {
@@ -101,9 +113,11 @@ class InputManager {
             this.ctx.minimap.panFromClient(pt.x, pt.y);
             return;
           }
-          const clickable = ui.closest('button, .build-card, .build-tab, .cmd-mode-btn, .stance-btn, .action-btn, .team-card, .mission-card, .diff-btn, .badge-btn');
+          const clickable = this.hudControl(ui);
           if (clickable && clickable.click) {
-            clickable.click();
+            if (e.shiftKey && !clickable.disabled && (clickable.classList.contains('build-card') || clickable.closest?.('#group-slots'))) {
+              clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+            } else clickable.click();
             return;
           }
           const mapped = new MouseEvent('mousedown', {
@@ -124,6 +138,7 @@ class InputManager {
 
       if (this.placementBuildingType && !this.ctx.paused) {
         // Place building if valid
+        this.updatePlacementAt(pt.x, pt.y);
         this.confirmBuildingPlacement();
         return;
       }
@@ -149,11 +164,17 @@ class InputManager {
     // Native hover follows the locked element, so hit-test the virtual cursor.
     if (this.ctx.renderer.pointerLocked && this.ctx.hud) {
       const ui = this.hitUiAt(pt.x, pt.y);
+      this.setVirtualHover(this.hudControl(ui));
       const card = ui && ui.closest ? ui.closest('.build-card') : null;
       if (card && card._buildItem && !this.placementBuildingType && !this.isLeftMouseDown) {
         this.ctx.hud.showBuildTooltip(card._buildItem, pt.x, pt.y);
       } else {
         this.ctx.hud.hideBuildTooltip();
+      }
+      if (ui && !this._radarDrag && !this.isLeftMouseDown) {
+        this.applyOrderCursor('ui');
+        if (this.ghostMesh) this.ghostMesh.visible = false;
+        return;
       }
     }
     if (this._radarDrag && this.ctx.minimap && typeof this.ctx.minimap.panFromClient === 'function') {
@@ -162,6 +183,11 @@ class InputManager {
     }
     // 1. Update Ghost Mesh during Building Placement
     if (this.placementBuildingType && this.ghostMesh) {
+      if (!this.ctx.renderer.pointerLocked && this.isHudTarget(e.target)) {
+        this.ghostMesh.visible = false;
+        return;
+      }
+      this.applyOrderCursor('place');
       this.updatePlacementAt(pt.x, pt.y);
       return;
     }
@@ -726,7 +752,7 @@ class InputManager {
 
     this.ghostMesh = group;
     this.ctx.renderer.scene.add(this.ghostMesh);
-    this.ghostMesh.visible = !this.ctx.renderer.touchInput;
+    this.ghostMesh.visible = false;
     this.updateGhostColor(false);
     if (this.ctx.hud) this.ctx.hud.closeTouchPanels();
     if (this.ctx.soundFX) this.ctx.soundFX.playClick();
@@ -837,6 +863,7 @@ class InputManager {
     const footprint = BUILDING_SPECS[this.placementBuildingType].footprint;
     this.canPlaceCurrentGhost = this.checkPlacementValidity(this.ghostGridPos.gx, this.ghostGridPos.gz, footprint);
     if (!this.canPlaceCurrentGhost) {
+      this.ctx.hud?.showCommandFeedback('Choose clear ground closer to your base');
       if (this.ctx.soundFX) this.ctx.soundFX.playAlert();
       return;
     }
@@ -877,6 +904,7 @@ class InputManager {
 
   setCommandMode(mode) {
     if (this.ctx.paused && mode !== 'normal') return;
+    if (mode !== 'normal' && this.placementBuildingType) this.cancelBuildingPlacement();
     this.commandMode = mode;
     const vp = document.getElementById('viewport');
     if (!vp) return;
@@ -951,7 +979,7 @@ class InputManager {
     if (vp && this.commandMode === 'normal') {
       vp.classList.remove(
         'cursor-attack', 'cursor-repair', 'cursor-sell', 'cursor-attackmove',
-        'cursor-harvest', 'cursor-return', 'cursor-move', 'cursor-follow', 'cursor-rally', 'cursor-capture', 'cursor-select'
+        'cursor-harvest', 'cursor-return', 'cursor-move', 'cursor-follow', 'cursor-rally', 'cursor-capture', 'cursor-select', 'cursor-ui', 'cursor-place'
       );
       vp.classList.add(`cursor-${this.orderCursor}`);
     }
@@ -1027,6 +1055,15 @@ class InputManager {
     if (this.ctx.paused && !['h', 'escape'].includes(key)) return;
     if (key === 'q' && !e.repeat && !e.ctrlKey && !e.metaKey) this.quickSelect('all');
     if (key === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey) this.ctx.fieldHUD?.cycleFormation();
+    if (key === 'v' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const field = this.ctx.missionManager.field;
+      if (!field.useSupport('drones')) {
+        const cost = field.supportCost('drones');
+        this.touchFeedback(field.drones ? 'Med drones already airborne' : field.points < cost
+          ? 'Med drones need ' + cost + ' CP' : 'Med drones need ground units');
+      }
+      return;
+    }
 
     // 'R' Return selected harvesters to the nearest refinery
     if (key === 'r') {
@@ -1136,17 +1173,14 @@ class InputManager {
     if (em) {
       for (let i = 0; i < em.selectedUnits.length; i++) {
         const u = em.selectedUnits[i];
-        if (u && u.isAlive && u.targetEntity && u.targetEntity.isAlive) {
+        if (u?.isAlive && u.faction === 'player' && u.targetEntity?.isAlive && this.isEntityVisible(u.targetEntity)) {
           target = u.targetEntity;
           break;
         }
       }
     }
     if (target) this.showAttackBracket(target);
-    else if (this.attackBracket) {
-      const held = this.attackBracket.userData.target;
-      if (!held || !held.isAlive) this.attackBracket.visible = false;
-    }
+    else if (this.attackBracket) this.showAttackBracket(null);
 
     if (this.attackBracket && this.attackBracket.visible) {
       const t = this.attackBracket.userData.target;

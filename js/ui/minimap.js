@@ -9,7 +9,7 @@ class Minimap {
     this.gameContext = gameContext;
 
     this.isDragging = false;
-    this.staticNoiseData = null;
+    this.surface = null;
 
     this.initEvents();
   }
@@ -72,18 +72,16 @@ class Minimap {
     return { x: worldX, z: worldZ };
   }
 
-  biomeColors() {
-    const biome = (this.gameContext.terrain && this.gameContext.terrain.biome) || 'temperate';
-    if (biome === 'desert') return { ground: '#6e5a32', rock: '#4a3a22', ore: '#e0b400' };
-    if (biome === 'snow') return { ground: '#6d7a82', rock: '#3a464e', ore: '#d8c45a' };
-    return { ground: '#2a3a28', rock: '#3a4248', ore: '#ffcc00' };
-  }
-
   update() {
     const { entityManager, economy, terrain, fogOfWar, renderer } = this.gameContext;
     if (!this.ctx || !this.canvas) return;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const w = this.canvas.clientWidth || 260;
+    const h = this.canvas.clientHeight || 200;
+    if (this.canvas.width !== w * 2 || this.canvas.height !== h * 2) {
+      this.canvas.width = w * 2;
+      this.canvas.height = h * 2;
+    }
+    this.ctx.setTransform(2, 0, 0, 2, 0, 0);
 
     const radarActive = typeof isPlayerRadarOperational === 'function'
       ? isPlayerRadarOperational(this.gameContext)
@@ -104,9 +102,7 @@ class Minimap {
 
     const scaleX = w / terrain.worldWidth;
     const scaleZ = h / terrain.worldHeight;
-    const colors = this.biomeColors();
-
-    this.drawTerrain(w, h, scaleX, scaleZ, terrain, fogOfWar, colors, radarActive);
+    this.drawTerrain(w, h, scaleX, scaleZ, terrain, fogOfWar, radarActive);
 
     entityManager.buildings.forEach((b) => {
       if (!b.isAlive) return;
@@ -127,7 +123,7 @@ class Minimap {
     });
 
     for (const u of entityManager.selectedUnits) {
-      if (!u.isAlive || u.faction !== 'player' || !u.waypoints.length) continue;
+      if (!u.isAlive || u.faction !== 'player' || !u.waypoints.length || u.targetEntity) continue;
       this.ctx.strokeStyle = u.order === 'attackMove' ? '#ffae71a6' : '#8ae4c483';
       this.ctx.lineWidth = 1;
       this.ctx.beginPath();
@@ -142,9 +138,12 @@ class Minimap {
         if (!radarActive) return;
         if (fogOfWar && !fogOfWar.isVisible(u.position.x, u.position.z)) return;
       }
-      this.ctx.fillStyle = isPlayer ? '#9bffb5' : '#ff8a82';
-      const s = u.isVehicle ? 4 : 3;
-      this.ctx.fillRect(u.position.x * scaleX - s / 2, u.position.z * scaleZ - s / 2, s, s);
+      this.ctx.fillStyle = isPlayer ? (u.selected ? '#f4ffff' : '#7effca') : '#ff786d';
+      const s = u.isVehicle ? 5 : 4;
+      const x = u.position.x * scaleX - s / 2, y = u.position.z * scaleZ - s / 2;
+      this.ctx.strokeStyle = '#091921';
+      this.ctx.strokeRect(x, y, s, s);
+      this.ctx.fillRect(x, y, s, s);
     });
 
     this.drawCameraBox(w, h, scaleX, scaleZ, renderer);
@@ -153,12 +152,10 @@ class Minimap {
     this.drawAlertPing(w, h, scaleX, scaleZ, entityManager);
 
     if (!radarActive) {
-      this.renderStaticNoise(w, h, 0.18);
       if (offlineMsg) {
         offlineMsg.style.display = 'flex';
-        offlineMsg.innerHTML = hasRadarBuilding
-          ? 'RADAR OFFLINE<br><span style="font-size:9px; color:#ff9999;">POWER DEFICIT</span>'
-          : 'TACTICAL MAP<br><span style="font-size:9px; color:#8899aa;">BUILD RADAR FOR ENEMY CONTACTS</span>';
+        const msg = hasRadarBuilding ? 'Radar offline · Low power' : 'Build radar for enemy contacts';
+        if (offlineMsg.textContent !== msg) offlineMsg.textContent = msg;
       }
     } else if (offlineMsg) {
       offlineMsg.style.display = 'none';
@@ -183,37 +180,44 @@ class Minimap {
     if (field.scan) {
       c.strokeStyle = '#7cebd1';
       c.beginPath();
-      c.arc(field.scan.x*sx,field.scan.z*sz,34*sx,0,Math.PI*2); c.stroke();
+      c.save();
+      c.translate(field.scan.x*sx, field.scan.z*sz);
+      c.scale(sx, sz);
+      c.arc(0,0,34,0,Math.PI*2);
+      c.stroke();
+      c.restore();
     }
     c.restore();
   }
 
-  drawTerrain(w, h, scaleX, scaleZ, terrain, fogOfWar, colors, radarActive) {
-    const step = 2 * terrain.tileSize * scaleX;
-    for (let gz = 0; gz < terrain.height; gz += 2) {
-      for (let gx = 0; gx < terrain.width; gx += 2) {
-        const wx = (gx + 0.5) * terrain.tileSize;
-        const wz = (gz + 0.5) * terrain.tileSize;
-        const explored = !fogOfWar || fogOfWar.isExplored(wx, wz);
-        const visible = !fogOfWar || fogOfWar.isVisible(wx, wz);
-        if (!explored && radarActive) continue;
-        if (!explored && !radarActive) {
-          // own-base faint: skip unexplored
-          continue;
-        }
-        const blocked = terrain.grid[gz * terrain.width + gx] === 1;
-        this.ctx.fillStyle = blocked ? colors.rock : colors.ground;
-        if (!visible) this.ctx.globalAlpha = radarActive ? 0.45 : 0.42;
-        else this.ctx.globalAlpha = radarActive ? 1 : 0.78;
-        this.ctx.fillRect(gx * terrain.tileSize * scaleX, gz * terrain.tileSize * scaleZ, step + 0.5, 2 * terrain.tileSize * scaleZ + .5);
-        this.ctx.globalAlpha = 1;
+  drawTerrain(w, h, scaleX, scaleZ, terrain, fogOfWar, radarActive) {
+    // Sample the same soil and roads as the battlefield once per map.
+    // The visibility grid masks every cell, including newly explored edges.
+    const image = terrain.groundMesh.material.map.image;
+    if (this.surface !== image) {
+      this.surface = image;
+      const layer = document.createElement('canvas');
+      layer.width = terrain.width;
+      layer.height = terrain.height;
+      this.layer = layer.getContext('2d');
+      this.layer.drawImage(image, 0, 0, layer.width, layer.height);
+      this.tiles = this.layer.getImageData(0, 0, layer.width, layer.height);
+      for (let i = 0; i < terrain.grid.length; i++) {
+        if (terrain.grid[i] !== 1) continue;
+        this.tiles.data.set([55,68,80], i*4);
       }
     }
+    const visible = radarActive ? 235 : 195;
+    for (let i = 0; i < terrain.grid.length; i++) {
+      this.tiles.data[i*4 + 3] = !fogOfWar || fogOfWar.visibility[i] === 2 ? visible : fogOfWar.explored[i] ? 99 : 0;
+    }
+    this.layer.putImageData(this.tiles, 0, 0);
+    this.ctx.drawImage(this.layer.canvas, 0, 0, w, h);
     terrain.oreDeposits.forEach((ore) => {
       if (fogOfWar && !fogOfWar.isExplored(ore.x, ore.z)) return;
       const ratio = ore.maxOre > 0 ? ore.remaining / ore.maxOre : 0;
-      this.ctx.fillStyle = colors.ore;
-      this.ctx.globalAlpha = (radarActive ? 1 : 0.55) * (0.35 + Math.max(0, ratio) * 0.65);
+      this.ctx.fillStyle = '#ffce4f';
+      this.ctx.globalAlpha = 0.35 + Math.max(0, ratio) * 0.65;
       this.ctx.beginPath();
       this.ctx.arc(ore.x * scaleX, ore.z * scaleZ, ratio > 0 ? 3 : 2, 0, Math.PI * 2);
       this.ctx.fill();
@@ -256,7 +260,7 @@ class Minimap {
     this.ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     this.ctx.fillRect(x, y, bw, bh);
     this.ctx.strokeStyle = '#f4f7fa';
-    this.ctx.lineWidth = 2;
+    this.ctx.lineWidth = 1.25;
     this.ctx.strokeRect(x, y, bw, bh);
   }
 
@@ -273,17 +277,4 @@ class Minimap {
     this.ctx.stroke();
   }
 
-  renderStaticNoise(w, h, alpha = 1) {
-    this.ctx.save();
-    this.ctx.globalAlpha = 0.4 * alpha;
-    this.ctx.fillStyle = '#070b0e';
-    this.ctx.fillRect(0, 0, w, h);
-    this.ctx.globalAlpha = 0.22 * alpha;
-    for (let i = 0; i < 180; i++) {
-      const v = (Math.random() * 90) | 0;
-      this.ctx.fillStyle = `rgb(${v},${v + 8},${v + 16})`;
-      this.ctx.fillRect((Math.random() * w) | 0, (Math.random() * h) | 0, 2, 2);
-    }
-    this.ctx.restore();
-  }
 }

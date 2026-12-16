@@ -5,18 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Operation Vanguard</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/style.css?v=2748272">
-  <link rel="stylesheet" href="css/command.css?v=2748272">
+  <link rel="stylesheet" href="css/style.css?v=20261216a">
+  <link rel="stylesheet" href="css/command.css?v=20261216a">
   <script src="lib/three.min.js"></script>
-  <script src="js/engine/scene_resources.js?v=2748272"></script>
+  <script src="js/engine/scene_resources.js?v=20261216a"></script>
 </head>
 <body>
+  <img id="portrait-sheet" src="assets/portraits.webp?v=20261216a" hidden alt="" aria-hidden="true">
   <div id="game-cursor" class="hidden is-select"><span class="cursor-caption"></span></div>
   <div id="game-container">
     
     <!-- 3D Interactive Viewport -->
     <div id="viewport">
       <canvas id="three-canvas"></canvas>
+      <canvas id="order-overlay" hidden aria-hidden="true"></canvas>
       <div id="pointer-lock-hint" class="hidden">Click battlefield to lock mouse in the window</div>
 
       <!-- Selection Marquee Box -->
@@ -24,19 +26,20 @@
 
       <!-- Top Tactical Bar -->
       <div id="top-tactical-bar">
-        <div class="tactical-badge">
-          <span class="label">FUNDS:</span>
+        <div class="tactical-badge treasury" title="Available funds">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6l10-4 10 4v3l-10 4L2 9zm0 5 10 4 10-4v3l-10 4-10-4zm0 5 10 4 10-4v3l-10 4-10-4z"/></svg>
           <span class="value" id="credits-val">$ 0</span>
+          <small id="depot-rate"></small>
         </div>
         <div class="tactical-badge" id="team-badge" style="display:none;">
-          <span class="label">TEAM:</span>
+          <svg viewBox="0 0 74 70" aria-hidden="true"><path d="M0 5h16l21 37L58 5h16L37 69zM22 5h30l-7 12H29z"/></svg>
           <span class="value" id="team-badge-val">BLUE</span>
         </div>
         <span class="tactical-badge touch-only" id="mobile-power"></span>
         <span id="mission-time"></span>
         <button class="badge-btn" id="btn-pause">Pause</button>
         <button class="badge-btn" id="btn-speed" aria-label="Simulation speed">1×</button>
-        <button class="badge-btn" id="btn-menu">&#9776; MENU</button>
+        <button class="badge-btn" id="btn-menu">&#9776; Menu</button>
       </div>
 
       <!-- Mission Objectives & Tutorial Banner -->
@@ -48,14 +51,16 @@
         <div class="objective-text" id="objective-text">
           Awaiting deployment orders, Commander.
         </div>
+        <div id="tutorial-track" hidden></div>
       </div>
 
       <div id="field-controls" aria-label="Field operations">
         <div id="outpost-strip"></div>
         <div id="support-strip">
           <div class="charge"><strong id="command-points">30</strong> CP<i id="charge-level"></i></div>
-          <button data-support="scan" title="Reveal the area at the center of the camera for 14 seconds">Scan <b>30</b></button>
-          <button data-support="drop" title="Drop two soldiers at your nearest secure outpost or HQ">Airlift <b>75</b></button>
+          <button data-support="scan" title="Reveal the area at the center of the camera for 14 seconds"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12 21 3"/></svg>Scan <b>30</b></button>
+          <button data-support="drones" title="V · Repair selected ground units for 10 seconds. Without a ground squad, cover your whole force."><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M12 6v12M6 12h12"/></svg>Drones <b>45</b></button>
+          <button data-support="drop" title="Drop two soldiers at your nearest secure outpost or HQ"><svg viewBox="0 0 24 24"><path d="M2 11a10 9 0 0 1 20 0H2l8 7h4l8-7M8 11l3 7m5-7-3 7M9 18v4h6v-4"/></svg>Airlift <b>75</b></button>
         </div>
         <button id="field-hint"></button>
       </div>
@@ -64,6 +69,13 @@
 
       <!-- Radio Audio / Event Notification Feed -->
       <div id="radio-feed"></div>
+      <div id="squad-tools" aria-label="Army shortcuts">
+        <button id="focus-base" title="Center on headquarters (H)"><svg viewBox="0 0 24 24"><path d="m2 11 10-8 10 8M5 9v12h5v-7h4v7h5V9"/></svg>HQ</button>
+        <button data-quick="all" title="Select all combat units (Q)"><svg viewBox="0 0 24 24"><path d="m3 12 9-6 9 6m-18 6 9-6 9 6"/></svg>Army <b id="army-size"></b></button>
+        <button id="focus-squad" title="Center camera on the selected squad or building">Focus</button>
+        <button id="halt-squad" title="Stop selected units (S)">Stop</button>
+        <div id="group-slots" aria-label="Control groups"></div>
+      </div>
 
       <div id="command-feedback" role="status" aria-live="polite"></div>
       <div id="mobile-controls" class="touch-only" aria-label="Battlefield controls">
@@ -98,7 +110,7 @@
       <!-- Unit / Structure Selection HUD Card -->
       <div id="selection-card" class="hidden">
         <div class="selection-portrait">
-          <canvas id="selected-portrait-icon" class="cameo-icon" width="58" height="58"></canvas>
+          <canvas id="selected-portrait-icon" class="cameo-icon" width="160" height="160"></canvas>
         </div>
         <div class="selection-info">
           <div class="selection-title-row">
@@ -115,10 +127,10 @@
           </div>
         </div>
         <div class="selection-actions" id="stance-actions-row">
-          <button class="action-btn stance-btn" data-stance="aggressive" title="Engage any enemy in sight">AGG</button>
-          <button class="action-btn stance-btn active" data-stance="guard" title="Defend position, then return">GRD</button>
-          <button class="action-btn stance-btn" data-stance="holdground" title="Hold ground without moving">HLD</button>
-          <button class="action-btn stance-btn" data-stance="holdfire" title="Do not fire unless ordered">HLF</button>
+          <button class="action-btn stance-btn" data-stance="aggressive" title="Engage any enemy in sight">Hunt</button>
+          <button class="action-btn stance-btn active" data-stance="guard" title="Defend position, then return">Guard</button>
+          <button class="action-btn stance-btn" data-stance="holdground" title="Hold ground without moving">Hold</button>
+          <button class="action-btn stance-btn" data-stance="holdfire" title="Do not fire unless ordered">Hold fire</button>
           <button class="action-btn" data-formation title="Cycle formation for the next move order (F)">Formation • Box</button>
         </div>
       </div>
@@ -131,7 +143,7 @@
       
       <!-- Radar Screen Container -->
       <div id="radar-container" title="Left-click to pan • Right-click to move • Shift + right-click to attack-move">
-        <canvas id="minimap-canvas" width="220" height="200"></canvas>
+        <canvas id="minimap-canvas" width="260" height="200"></canvas>
         <div class="radar-overlay-static"></div>
         <div id="radar-offline-msg">
           <span>RADAR LINK OFFLINE</span>
@@ -142,7 +154,7 @@
       <!-- Power Grid Status Bar -->
       <div id="sidebar-status-row">
         <div class="power-indicator">
-          <span class="power-label">POWER</span>
+          <span class="power-label" title="Power generated / consumed">Power</span>
           <div class="power-bar-track">
             <div class="power-bar-fill" id="power-bar-fill"></div>
           </div>
@@ -152,24 +164,25 @@
 
       <!-- Command Modes (Repair, Sell, Airstrike) -->
       <div id="command-modes-row">
-        <button class="cmd-mode-btn" id="btn-mode-repair" title="Click a building to repair it">REPAIR</button>
-        <button class="cmd-mode-btn" id="btn-mode-sell" title="Click a building to sell for 50% refund">SELL</button>
-        <button class="cmd-mode-btn" id="btn-mode-attackmove" title="Attack-move: engage enemies on the way (Shift+RMB)">ATK-MOVE</button>
-        <button class="cmd-mode-btn" id="btn-mode-airstrike" disabled title="Requires active Radar Facility">AIRSTRIKE</button>
+        <button class="cmd-mode-btn" id="btn-mode-repair" title="Click a building to repair it"><svg viewBox="0 0 24 24"><path d="M14 3a6 6 0 0 0-7 8L2 17a3 3 0 0 0 5 4l6-7a6 6 0 0 0 8-8l-5 5-4-4 4-4Z"/></svg>Repair</button>
+        <button class="cmd-mode-btn" id="btn-mode-sell" title="Sell a building for a 50% refund"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M16 8c-1-2-8-2-8 1 0 4 8 2 8 6 0 3-7 3-8 1M12 4v16"/></svg>Sell</button>
+        <button class="cmd-mode-btn" id="btn-mode-attackmove" title="Engage enemies on the way (Shift + right-click)"><svg viewBox="0 0 24 24"><path d="m3 21 17-17M9 4h11v11M4 10h3v3M11 17h3v3"/></svg>Atk-move</button>
+        <button class="cmd-mode-btn" id="btn-mode-airstrike" disabled title="Requires active Radar Facility"><svg viewBox="0 0 24 24"><path d="M12 1l2 3v5l8 6v2l-8-2v4l2 2v1l-4-1-4 1v-1l2-2v-4l-8 2v-2l8-6V4z"/></svg><span>Airstrike</span></button>
       </div>
 
       <!-- Build Category Tabs -->
       <div id="build-tabs">
-        <button class="build-tab active" data-tab="structures">STRUCT</button>
-        <button class="build-tab" data-tab="defenses">DEFENSE</button>
-        <button class="build-tab" data-tab="infantry">INFANTRY</button>
-        <button class="build-tab" data-tab="vehicles">VEHICLES</button>
+        <button class="build-tab active" data-tab="structures">Base</button>
+        <button class="build-tab" data-tab="defenses">Defense</button>
+        <button class="build-tab" data-tab="infantry">Infantry</button>
+        <button class="build-tab" data-tab="vehicles">Vehicles</button>
       </div>
 
       <!-- Build Item Cards Grid -->
       <div id="build-grid-container">
         <div class="build-grid" id="build-grid"></div>
       </div>
+      <div id="production-strip" hidden aria-label="Active production"></div>
 
     </div>
 
@@ -193,7 +206,7 @@
        PRE-GAME LOBBY (shown immediately on load)
        ===================================================================== -->
     <div class="modal-overlay" id="modal-lobby" role="dialog" aria-modal="true" aria-label="Operation Vanguard">
-    <div class="theater-art" aria-hidden="true"></div>
+    <div class="theater-art" aria-hidden="true"><div class="wind"></div></div>
     <div class="deployment">
       <header class="wordmark">
         <svg viewBox="0 0 74 70" aria-hidden="true" fill="currentColor">
@@ -233,10 +246,19 @@
       <button id="btn-deploy-forces">Deploy forces <svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="4" aria-hidden="true"><path d="m4 2 9 10-9 10m11-20 9 10-9 10m11-20 9 10-9 10"/></svg></button>
     </div>
     <aside class="briefing" aria-live="polite">
+      <section id="recon" aria-label="Opening orders" hidden>
+        <div class="recon-header"><h3>Opening orders</h3><button id="close-recon" aria-label="Close map">&times;</button></div>
+        <div class="recon-body">
+          <div id="recon-map"></div>
+          <div id="recon-orders"></div>
+        </div>
+        <p id="recon-squad"></p>
+      </section>
       <div class="intel-line"><span id="mission-number"></span><span id="starting-funds"></span></div>
       <h2 id="mission-name"></h2>
       <p id="mission-brief"></p>
       <div class="map-options">
+        <button id="btn-recon" aria-expanded="false" aria-controls="recon"><svg viewBox="0 0 24 24"><path d="M2 5l6-3 8 3 6-3v17l-6 3-8-3-6 3zM8 2v17M16 5v17"/></svg><span>Plan opening</span></button>
         <button id="shuffle-map" title="Generate a new layout of outposts, rocks and woodland">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 5h5l10 14h5m-4-4 4 4-4 4M2 19h5l3-4m4-6 3-4h5m-4-4 4 4-4 4"/></svg>Shuffle terrain
         </button>
@@ -256,7 +278,8 @@
         <details class="guide">
           <summary>Field guide &amp; controls</summary>
           <p>Move ground troops into a ring for 8 seconds. More troops or an engineer speed up capture. Clear the enemy first to restore benefits. Aircraft and harvesters cannot capture.</p>
-          <p>Each outpost adds 0.6 command points per second. Scan reveals the camera area for 14 seconds. Airlift sends two soldiers to the closest secure site or HQ. Losing the landing zone refunds the cost.</p>
+          <p>Each outpost adds 0.6 command points per second. Scan reveals the camera area for 14 seconds. Drones (V) repair your selected ground squad for 10 seconds. With no ground units selected, they cover your entire force. Airlift sends two soldiers to the closest secure site or HQ. Losing the landing zone refunds the cost.</p>
+          <p>Click an empty group slot or use Ctrl + 1–9 to save a squad. Click again or press its number to recall. Focus centers the camera. Shift-click a unit card to train up to five. The production list lets you find a facility or cancel a unit from any tab.</p>
           <p>Press Q for your army and F to cycle formations. Click a letter to focus an outpost, then use Send squad. Shift + right-click to attack-move. Press H for home. On touchscreens, use Ops for outposts and More for formations.</p>
         </details>
         <div class="mission-card selected" data-mission="0">
@@ -332,28 +355,28 @@
   </div>
 
   <!-- Game Scripts in Dependency Order -->
-  <script src="js/audio/sound_fx.js?v=2748272"></script>
-  <script src="js/entities/model_geometry.js?v=2748272"></script>
-  <script src="js/entities/unit_models.js?v=2748272"></script>
-  <script src="js/entities/building_models.js?v=2748272"></script>
-  <script src="js/entities/projectiles.js?v=2748272"></script>
-  <script src="js/entities/units.js?v=2748272"></script>
-  <script src="js/tech/tech_tree.js?v=2748272"></script>
-  <script src="js/entities/buildings.js?v=2748272"></script>
-  <script src="js/entities/entity_manager.js?v=2748272"></script>
-  <script src="js/engine/terrain.js?v=2748272"></script>
-  <script src="js/engine/fog_of_war.js?v=2748272"></script>
-  <script src="js/engine/pathfinding.js?v=2748272"></script>
-  <script src="js/engine/renderer.js?v=2748272"></script>
-  <script src="js/engine/input.js?v=2748272"></script>
-  <script src="js/economy/economy.js?v=2748272"></script>
-  <script src="js/ai/skirmish_ai.js?v=2748272"></script>
-  <script src="js/levels/field_operations.js?v=2748272"></script>
-  <script src="js/levels/mission_levels.js?v=2748272"></script>
-  <script src="js/ui/minimap.js?v=2748272"></script>
-  <script src="js/ui/icons.js?v=2748272"></script>
-  <script src="js/ui/field_hud.js?v=2748272"></script>
-  <script src="js/ui/hud.js?v=2748272"></script>
-  <script src="js/main.js?v=2748272"></script>
+  <script src="js/audio/sound_fx.js?v=20261216a"></script>
+  <script src="js/entities/model_geometry.js?v=20261216a"></script>
+  <script src="js/entities/unit_models.js?v=20261216a"></script>
+  <script src="js/entities/building_models.js?v=20261216a"></script>
+  <script src="js/entities/projectiles.js?v=20261216a"></script>
+  <script src="js/entities/units.js?v=20261216a"></script>
+  <script src="js/tech/tech_tree.js?v=20261216a"></script>
+  <script src="js/entities/buildings.js?v=20261216a"></script>
+  <script src="js/entities/entity_manager.js?v=20261216a"></script>
+  <script src="js/engine/terrain.js?v=20261216a"></script>
+  <script src="js/engine/fog_of_war.js?v=20261216a"></script>
+  <script src="js/engine/pathfinding.js?v=20261216a"></script>
+  <script src="js/engine/renderer.js?v=20261216a"></script>
+  <script src="js/engine/input.js?v=20261216a"></script>
+  <script src="js/economy/economy.js?v=20261216a"></script>
+  <script src="js/ai/skirmish_ai.js?v=20261216a"></script>
+  <script src="js/levels/field_operations.js?v=20261216a"></script>
+  <script src="js/levels/mission_levels.js?v=20261216a"></script>
+  <script src="js/ui/minimap.js?v=20261216a"></script>
+  <script src="js/ui/icons.js?v=20261216a"></script>
+  <script src="js/ui/field_hud.js?v=20261216a"></script>
+  <script src="js/ui/hud.js?v=20261216a"></script>
+  <script src="js/main.js?v=20261216a"></script>
 </body>
 </html>

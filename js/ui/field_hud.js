@@ -9,6 +9,7 @@ class FieldHUD {
     this.meter = document.getElementById('charge-level');
     this.hint = document.getElementById('field-hint');
     this.timer = document.getElementById('mission-time');
+    this.overlay = document.getElementById('order-overlay');
     this.toggle = document.getElementById('btn-field');
     this.support = document.querySelectorAll('[data-support]');
     this.formations = document.querySelectorAll('[data-formation]');
@@ -57,12 +58,31 @@ class FieldHUD {
 
   initLobby(lobby) {
     this.lobby = lobby;
+    this.recon = document.getElementById('recon');
+    this.reconButton = document.getElementById('btn-recon');
+    const toggle = open => {
+      this.recon.hidden = !open;
+      this.reconButton.setAttribute('aria-expanded', String(open));
+      this.refreshLobby();
+    };
+    this.reconButton?.addEventListener('click', () => toggle(this.recon.hidden));
+    document.getElementById('close-recon')?.addEventListener('click', () => toggle(false));
+    this.recon?.addEventListener('click', event => {
+      const order = event.target.closest('[data-opening]');
+      if (!order) return;
+      this.opening = order.dataset.opening === 'base' ? null : Number(order.dataset.opening);
+      this.ctx.soundFX?.playClick();
+      this.refreshLobby();
+    });
     this.seed = document.getElementById('map-code');
     this.seed?.addEventListener('input', () => {
       this.seed.value = this.seed.value.replace(/\D/g, '').slice(0,4);
       this.ctx.mapSeed = Number(this.seed.value);
+      this.refreshPlan();
     });
-    this.seed?.addEventListener('blur', () => this.refreshLobby());
+    this.seed?.addEventListener('blur', () => {
+      this.seed.value = String(this.ctx.mapSeed).padStart(4,'0');
+    });
     for (const selector of ['.team-card', '.mission-card', '.diff-btn']) {
       const buttons = lobby.querySelectorAll(selector);
       buttons.forEach(btn => {
@@ -102,6 +122,52 @@ class FieldHUD {
     set('mission-brief', m.briefing);
     if (this.seed) this.seed.value = String(this.ctx.mapSeed).padStart(4,'0');
     set('personal-best', Number.isFinite(record) ? 'Best ' + this.formatTime(record) : '');
+    this.refreshPlan();
+  }
+
+  refreshPlan() {
+    if (!this.recon) return;
+    const m = MISSIONS[Number(this.lobby.querySelector('.mission-card.selected').dataset.mission)];
+    const layout = m.id + '/' + this.ctx.mapSeed;
+    if (this.layout !== layout) this.opening = null;
+    this.layout = layout;
+    const sites = FieldOperations.layout(m, this.ctx.mapSeed);
+    const target = sites[this.opening];
+    this.reconButton.querySelector('span').textContent = target ? 'Opening · ' + target.letter : 'Plan opening';
+    this.reconButton.classList.toggle('planned', !!target);
+    if (this.recon.hidden) return;
+    // A schematic of known objectives. Never reveal enemy positions or paths
+    // through the shroud. Movement uses the real pathfinder after deployment.
+    const hq = this.ctx.terrain.worldToGrid(m.playerStart.x, m.playerStart.z);
+    const startX = (hq.gx + 2) * this.ctx.terrain.tileSize;
+    const startZ = (hq.gz + 2) * this.ctx.terrain.tileSize;
+    const route = target ? `<path class="approach" d="M${startX} ${startZ} L${target.x} ${target.z}"/>` : '';
+    const ore = m.oreFields.map(o => `<circle cx="${o.x}" cy="${o.z}" r="${o.radius}" />`).join('');
+    const map = document.getElementById('recon-map');
+    map.innerHTML = `<svg aria-hidden="true" viewBox="0 0 200 200">${ore}${route}
+      <path class="base-pin" d="M${startX} ${startZ - 7}l7 4v8h-14v-8z"/></svg>` +
+      sites.map((s,i) => `<button data-opening="${i}" aria-label="Send to ${s.name}" aria-pressed="${target === s}"
+        style="left:${s.x / 2}%;top:${s.z / 2}%">${s.letter}</button>`).join('');
+    document.getElementById('recon-orders').innerHTML =
+      `<button data-opening="base" aria-pressed="${!target}">Hold at HQ</button>` +
+      sites.map((s,i) => `<button data-opening="${i}" aria-pressed="${s === target}">
+        <strong>${s.letter}</strong> ${s.name}<small>${s.perk}</small></button>`).join('');
+    const squad = {};
+    for (const unit of m.starterUnits) squad[unit.type] = (squad[unit.type] || 0) + 1;
+    const units = Object.entries(squad).map(([type,n]) => n + '× ' + UNIT_SPECS[type].name);
+    document.getElementById('recon-squad').textContent =
+      (target ? 'On deploy, send to ' + target.name : 'Starting squad') + '  ·  ' + units.join('  /  ');
+  }
+
+  executeOpening() {
+    if (this.recon) {
+      this.recon.hidden = true;
+      this.reconButton.setAttribute('aria-expanded', 'false');
+    }
+    if (this.opening == null || this.ctx.paused) return;
+    this.ctx.inputManager.quickSelect('all');
+    this.sendToSite(this.opening);
+    this.opening = null;
   }
 
   reset(mission) {
@@ -148,17 +214,97 @@ class FieldHUD {
     hud.postRadioMessage('Squad en route • ' + site.name);
   }
 
+  // Project only friendly move orders and defense coverage. Use the actual
+  // waypoints, never a target's position or the path of a pursuing unit.
+  drawOrders(rect) {
+    if (!this.overlay) return;
+    const { entityManager: em, inputManager: input, renderer } = this.ctx;
+    const placing = input.placementBuildingType;
+    const building = em.selectedBuilding;
+    const radius = placing ? BUILDING_SPECS[placing].attackRange :
+      building?.faction === 'player' ? building.attackRange : 0;
+    const center = placing ? input.ghostMesh?.visible && input.ghostMesh.position : building?.position;
+    const routes = placing ? [] : em.selectedUnits.filter(u => u.faction === 'player' && u.waypoints.length &&
+      !u.targetEntity && (u.order === 'move' || u.order === 'attackMove'));
+    this.overlay.hidden = !(radius && center) && !routes.length;
+    if (this.overlay.hidden) return;
+    const c = this.overlay.getContext('2d');
+    const width = Math.round(rect.width), height = Math.round(rect.height);
+    if (this.overlay.width !== width || this.overlay.height !== height) {
+      this.overlay.width = width;
+      this.overlay.height = height;
+    }
+    c.clearRect(0, 0, width, height);
+    const point = new THREE.Vector3();
+    const project = (x, z) => {
+      point.set(x, .24, z).project(renderer.camera);
+      if (point.z > 1) return false;
+      point.x = (point.x + 1) * width / 2;
+      point.y = (1 - point.y) * height / 2;
+      return true;
+    };
+    const stroke = color => {
+      c.lineWidth = 3.2;
+      c.strokeStyle = '#00151d99';
+      c.stroke();
+      c.lineWidth = 1.55;
+      c.strokeStyle = color;
+      c.stroke();
+    };
+    if (radius && center) {
+      c.setLineDash([9, 5]);
+      c.lineDashOffset = 0;
+      c.beginPath();
+      let connect = false;
+      for (let n = 0; n <= 128; n++) {
+        const a = n * Math.PI / 64;
+        if (!project(center.x + Math.cos(a)*radius, center.z + Math.sin(a)*radius)) {
+          connect = false;
+          continue;
+        }
+        if (connect) c.lineTo(point.x, point.y);
+        else c.moveTo(point.x, point.y);
+        connect = true;
+      }
+      stroke(placing && !input.canPlaceCurrentGhost ? '#ff805e' : '#9eecff');
+    }
+    // Limit clutter for large control groups, retaining every destination.
+    const step = Math.ceil(routes.length / 6);
+    const time = em.field.time;
+    routes.forEach((u,i) => {
+      const color = u.order === 'attackMove' ? '#ffba76' : '#88ffdc';
+      if (i % step === 0 && project(u.position.x, u.position.z)) {
+        c.beginPath();
+        c.moveTo(point.x, point.y);
+        for (const p of u.waypoints) {
+          if (!project(p.x,p.z)) break;
+          c.lineTo(point.x, point.y);
+        }
+        c.setLineDash([6,7]);
+        c.lineDashOffset = -(time * 21) % 13;
+        stroke(color);
+      }
+      const end = u.waypoints[u.waypoints.length - 1];
+      if (!project(end.x, end.z)) return;
+      c.beginPath();
+      c.arc(point.x, point.y, 4.5, 0, 2*Math.PI);
+      c.setLineDash([]);
+      stroke(color);
+    });
+  }
+
   update() {
     if (!this.strip || !this.controls) return;
     const { missionManager, renderer, paused } = this.ctx;
     const field = missionManager.field;
     const rect = renderer.canvas.getBoundingClientRect();
+    this.drawOrders(rect);
     const write = (el, value) => { if (el.textContent !== value) el.textContent = value; };
     const shape = this.ctx.entityManager.formation;
     this.formations.forEach(btn => write(btn, 'Formation • ' + shape[0].toUpperCase() + shape.slice(1)));
     write(this.timer, this.formatTime(field.time));
     write(this.points, Math.floor(field.points) + '/' + field.capacity);
-    this.meter.style.width = Math.floor(field.points * 100 / field.capacity) + '%';
+    this.meter.style.transform = 'scaleX(' + field.points / field.capacity + ')';
     this.points.parentNode.title = 'Command points • +' + (field.rate || .4).toFixed(1) + ' per second';
     for (const [i, site] of field.sites.entries()) {
       const { button, label, detail, progress, anchor } = this.controls[i];
@@ -177,19 +323,22 @@ class FieldHUD {
       label.hidden = field.drop?.zone === site || !p.visible || p.x < rect.left || p.x > rect.right || p.y < rect.top || p.y > rect.bottom;
       if (!label.hidden) {
         write(label, site.letter + '  ' + site.name + '  /  ' + state);
-        label.style.left = (p.x - rect.left) + 'px';
+        label.style.left = Math.max(80, Math.min(rect.width - 80, p.x - rect.left)) + 'px';
         label.style.top = (p.y - rect.top) + 'px';
       }
     }
     const site = field.sites[this.focus];
-    write(this.hint, paused ? 'Paused' : this.selectedSquad() ?
-      'Send squad to ' + site.letter + '  /  ' + site.perk + '  →' :
-      (renderer.touchInput || window.innerWidth <= 900 ? 'Select army' : '[Q] Select army') + '  /  Hold rings to capture');
+    const placing = this.ctx.inputManager.placementBuildingType;
+    this.hint.disabled = paused || !!placing;
+    write(this.hint, paused ? 'Paused' : placing ? 'Placing ' + BUILDING_SPECS[placing].name : this.selectedSquad() ?
+      'Send squad to ' + site.letter + '  ·  ' + site.name + '  →' :
+      (renderer.touchInput || window.innerWidth <= 900 ? 'Select army' : 'Select army  [Q]') + '  →');
     this.support.forEach(btn => {
-      const scan = btn.dataset.support === 'scan';
-      const active = scan ? field.scan : field.drop;
-      const cost = scan ? 30 : 75;
-      btn.disabled = paused || !!active || field.points < cost || (!scan && !field.landingZone());
+      const type = btn.dataset.support;
+      const active = field[type];
+      const cost = field.supportCost(type);
+      btn.disabled = !field.canUseSupport(type);
+      btn.classList.toggle('running', !!active);
       write(btn.querySelector('b'), active ? Math.ceil(active.remaining) + 's' : String(cost));
     });
   }

@@ -5,6 +5,23 @@
 class UnitModels {
   static playerTeam = 'blue';
 
+  static create(type, faction = 'player') {
+    switch (type) {
+      case 'machine_gunner': return UnitModels.createMachineGunner(faction);
+      case 'grenadier': return UnitModels.createGrenadier(faction);
+      case 'rocket_launcher': return UnitModels.createRocketLauncher(faction);
+      case 'light_tracks': return UnitModels.createLightTracks(faction);
+      case '4x4_gunner': return UnitModels.create4x4Gunner(faction);
+      case 'battle_tank': return UnitModels.createBattleTank(faction);
+      case 'harvester': return UnitModels.createOreHarvester(faction);
+      case 'engineer': return UnitModels.createEngineer(faction);
+      case 'laser_colossus': return UnitModels.createLaserColossus(faction);
+      case 'helicopter': return UnitModels.createHelicopter(faction);
+      case 'harrier_jet': return UnitModels.createHarrierJet(faction);
+      default: return UnitModels.createMachineGunner(faction);
+    }
+  }
+
   static getFactionColors(faction = 'player') {
     const isPlayerBlue = (this.playerTeam || 'blue') === 'blue';
     const isBlue = faction === 'player' ? isPlayerBlue : !isPlayerBlue;
@@ -27,19 +44,34 @@ class UnitModels {
   }
 
   static addRoadWheels(group, xs, y, zs, radius, width, mat) {
-    const wheels = group.userData.wheels || [];
-    const geo = new THREE.CylinderGeometry(radius, radius, width, 8);
-    geo.rotateZ(Math.PI / 2);
-    xs.forEach((x) => {
-      zs.forEach((z) => {
-        const wheel = new THREE.Mesh(geo, mat);
-        wheel.position.set(x, y, z);
-        group.add(wheel);
-        wheels.push(wheel);
-      });
-    });
+    const hub = new THREE.CylinderGeometry(radius*.56,radius*.56,width+.05,8).rotateZ(Math.PI/2);
+    const tire = new THREE.CylinderGeometry(radius,radius,width,10).rotateZ(Math.PI/2);
+    const positions = [];
+    for (const x of xs) for (const z of zs) positions.push(new THREE.Vector3(x,y,z));
+    const tireVertices = tire.index.count;
+    const geometry = ModelGeometry.merge([tire,hub]);
+    const colors = new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3),3);
+    const metal = new THREE.Color(0x859196);
+    for (let i = 0; i < colors.count; i++) {
+      const color = i < tireVertices ? mat.color : metal;
+      colors.setXYZ(i,color.r,color.g,color.b);
+    }
+    geometry.setAttribute('color',colors);
+    const wheels = new THREE.InstancedMesh(geometry,
+      new THREE.MeshLambertMaterial({vertexColors:true}), positions.length);
+    wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    wheels.userData = {radius,positions,pose:new THREE.Matrix4()};
+    this.rollWheels(wheels,0);
+    group.add(wheels);
     group.userData.wheels = wheels;
     return wheels;
+  }
+
+  static rollWheels(wheels, distance) {
+    const {radius,positions,pose} = wheels.userData;
+    pose.makeRotationX(distance / radius);
+    for (let i = 0; i < positions.length; i++) wheels.setMatrixAt(i,pose.setPosition(positions[i]));
+    wheels.instanceMatrix.needsUpdate = true;
   }
 
   static addDeckVents(group, width, y, z, material) {
@@ -54,7 +86,105 @@ class UnitModels {
       const z = (i / 6 - .5) * (length - .6);
       cleats.push([width, .025, .07, -x, height + .012, z], [width, .025, .07, x, height + .012, z]);
     }
-    group.add(new THREE.Mesh(ModelGeometry.boxes(cleats), material));
+    const belt = new THREE.Mesh(ModelGeometry.boxes(cleats), material);
+    belt.userData.pitch = (length - .6) / 6;
+    group.add(belt);
+    return belt;
+  }
+
+  // Hip pivots carry the boots and kneepads. Upper-body sway and breathing
+  // happen independently of the stride, leaving the selection halo on earth.
+  static rigInfantry(group, colors, y) {
+    const data = group.userData;
+    const upper = new THREE.Group();
+    const steel = new THREE.MeshLambertMaterial({color: 0x26323b});
+    const ivory = new THREE.MeshLambertMaterial({color: 0xe6dfc5});
+    const paint = new THREE.MeshLambertMaterial({color: colors.primary});
+    const arms = [], gloves = [], pads = [], straps = [];
+    for (const leg of [data.leftLeg, data.rightLeg]) {
+      const side = Math.sign(leg.position.x);
+      const hip = new THREE.Group();
+      hip.position.set(leg.position.x, .61, 0);
+      leg.position.set(0, -.285, 0);
+      hip.add(leg, new THREE.Mesh(ModelGeometry.merge([
+        ModelGeometry.taperedBox(.26,.185,.42,.03).translate(0,-.515,.08),
+        ModelGeometry.taperedBox(.245,.21,.15,.018).translate(0,-.276,.119)
+      ]), steel));
+      if (side === -1) data.leftLeg = hip;
+      else data.rightLeg = hip;
+      arms.push([.19,.33,.2,side*.34,.89,.04,-.4],[.18,.19,.33,side*.305,.8,.24,-.46,side*-.43]);
+      gloves.push([.18,.17,.18,side*.234,.9,.377],[.112,.2,.16,side*.215,y-.05,0]);
+      pads.push(ModelGeometry.taperedBox(.284,.23,.455,.044).rotateZ(-side*.32).translate(.37*side,1.09,0));
+      straps.push([.075,.164,.29,.35*side,1.145,-.02], [.084,.32,.072,.205*side,1.037,.177]);
+    }
+    upper.add(...group.children.slice());
+    upper.add(new THREE.Mesh(ModelGeometry.boxes(arms), new THREE.MeshLambertMaterial({color: 0x576756})));
+    if (!data.isEngineer && data.type !== 'grenadier') gloves.push([.46,.54,.25,0,.905,-.25]);
+    gloves.push([.415,.155,.125,0,y-.122,.168],[.43,.09,.24,0,y-.014,.155]);
+    upper.add(new THREE.Mesh(ModelGeometry.boxes(gloves), steel));
+    straps.push([.095,.037,.36,0,y+.115,0]);
+    pads.push(ModelGeometry.taperedBox(.51,.28,.285,.045).translate(0,1.07,-.374));
+    upper.add(new THREE.Mesh(ModelGeometry.merge(pads), paint));
+    upper.add(new THREE.Mesh(ModelGeometry.boxes(straps), ivory));
+    upper.add(new THREE.Mesh(ModelGeometry.boxes([[.33,.073,.048,0,y-.113,.233]]),
+      new THREE.MeshLambertMaterial({color:data.isEngineer ? 0x48efff : 0xffad38})));
+    group.add(data.leftLeg, data.rightLeg, upper);
+    data.upper = upper;
+    return ModelGeometry.finish(group, .82);
+  }
+
+  static rigVehicle(group, colors) {
+    const ud = group.userData;
+    const heavy = ud.type === 'battle_tank';
+    const truck = ud.type === 'harvester';
+    const widths = {battle_tank: 1.05, light_tracks: .75, '4x4_gunner': .8, harvester: 1.15, laser_colossus: 1.5};
+    const width = widths[ud.type];
+    const height = heavy ? .79 : truck ? .95 : ud.isSuperUnit ? .98 : ud.belt ? .6 : .805;
+    const end = heavy ? 1.37 : truck ? 1.52 : ud.isSuperUnit ? 2.25 : 1.035;
+    const armor = [], markings = [], lamps = [], seams = [];
+    for (const s of [-1, 1]) {
+      const x = s * width;
+      const span = (ud.isSuperUnit || heavy || truck) ? .61 : .35;
+      // Segmented track skirts and broad team panels framing the silhouette.
+      for (let i = 0; i < 4; i++) {
+        const z = (i - 1.5) * end * .5;
+        const d = end * .455;
+        armor.push([span,.17,d,x,height,z]);
+        (i === 0 || i === 2 ? markings : seams).push([span*.95,.067,d*.9,x,height+.1,z]);
+      }
+      seams.push([span+.05,.19,.17,x,height,end],[span,.17,.16,x,height,-end]);
+      lamps.push([span*.76,.095,.12,x,height+.06,end+.065]);
+      if (ud.isSuperUnit) armor.push([.43,.55,1.65,x,.88,0]);
+    }
+    const steel = new THREE.MeshLambertMaterial({color: 0x303c43});
+    const panels = new THREE.MeshLambertMaterial({color: colors.primary});
+    group.add(new THREE.Mesh(ModelGeometry.boxes(armor), new THREE.MeshLambertMaterial({color: truck ? 0xf7aa20 : 0x82908a})),
+      new THREE.Mesh(ModelGeometry.boxes(seams), steel),
+      new THREE.Mesh(ModelGeometry.boxes(markings), panels),
+      new THREE.Mesh(ModelGeometry.boxes(lamps), new THREE.MeshBasicMaterial({color: 0xffebaf})));
+    if (ud.turret && ud.type !== '4x4_gunner') {
+      const top = ud.isSuperUnit ? .46 : heavy ? .31 : .205;
+      const span = ud.isSuperUnit ? .57 : heavy ? .41 : .3;
+      const trim = new THREE.MeshLambertMaterial({color: 0xe7ece0});
+      ud.turret.add(new THREE.Mesh(ModelGeometry.taperedBox(span*2.65,.14,span*1.65,.064).translate(0,top,.14), panels),
+        new THREE.Mesh(ModelGeometry.boxes([
+          [span*1.1,.025,.09,-span*.44,top+.08,.14,0,-.5],
+          [span*1.1,.025,.09,span*.44,top+.08,.14,0,.5]
+        ]), trim));
+    }
+    if (truck) {
+      const teeth = [];
+      for (let i = 0; i < 8; i++) {
+        const angle = Math.PI * i / 4;
+        teeth.push([2.24,.11,.095,0,Math.cos(angle)*.35,Math.sin(angle)*.35,angle]);
+      }
+      ud.drill.add(new THREE.Mesh(ModelGeometry.boxes(teeth), panels));
+    }
+    const body = new THREE.Group();
+    body.add(...group.children.slice());
+    group.add(body);
+    ud.body = body;
+    return ModelGeometry.finish(group, 1.44, [ud.wheels, ud.belt, ud.drill]);
   }
 
   // --- 1. Machine Gunner (Infantry) ---
@@ -67,7 +197,6 @@ class UnitModels {
     const armorMat = new THREE.MeshLambertMaterial({ color: 0x303a38 });
     const trimMat = new THREE.MeshLambertMaterial({ color: colors.primary });
     const gunMat = new THREE.MeshLambertMaterial({ color: 0x1a1a1a }); // Dark steel
-    const bootMat = new THREE.MeshLambertMaterial({ color: 0x222222 });
 
     // Legs & Boots
     const legGeo = new THREE.BoxGeometry(0.24, 0.6, 0.24);
@@ -77,15 +206,8 @@ class UnitModels {
     rightLeg.position.set(0.16, 0.3, 0);
     group.add(leftLeg, rightLeg);
 
-    const bootGeo = new THREE.BoxGeometry(0.26, 0.2, 0.34);
-    const leftBoot = new THREE.Mesh(bootGeo, bootMat);
-    leftBoot.position.set(-0.16, 0.1, 0.05);
-    const rightBoot = new THREE.Mesh(bootGeo, bootMat);
-    rightBoot.position.set(0.16, 0.1, 0.05);
-    group.add(leftBoot, rightBoot);
-
     // Torso with tactical vest
-    const torsoGeo = new THREE.BoxGeometry(0.55, 0.65, 0.35);
+    const torsoGeo = ModelGeometry.taperedBox(.51,.65,.35,-.044);
     const torso = new THREE.Mesh(torsoGeo, armorMat);
     torso.position.set(0, 0.85, 0);
     group.add(torso);
@@ -94,12 +216,7 @@ class UnitModels {
     // camera much better than colouring the whole soldier like a toy piece.
     const chestStrip = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.035), trimMat);
     chestStrip.position.set(0, 0.94, 0.193);
-    const shoulderGeo = new THREE.BoxGeometry(0.14, 0.18, 0.38);
-    const leftShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    const rightShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    leftShoulder.position.set(-0.33, 1.05, 0);
-    rightShoulder.position.set(0.33, 1.05, 0);
-    group.add(chestStrip, leftShoulder, rightShoulder);
+    group.add(chestStrip);
 
     // Head with combat helmet
     const headGeo = new THREE.BoxGeometry(0.3, 0.3, 0.3);
@@ -107,13 +224,10 @@ class UnitModels {
     head.position.set(0, 1.3, 0);
     group.add(head);
 
-    const helmetGeo = new THREE.BoxGeometry(0.38, 0.2, 0.38);
-    const helmet = new THREE.Mesh(helmetGeo, armorMat);
+    const helmetGeo = new THREE.CylinderGeometry(.175,.274,.235,8);
+    const helmet = new THREE.Mesh(helmetGeo, trimMat);
     helmet.position.set(0, 1.45, 0);
     group.add(helmet);
-    const helmetBand = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.06, 0.405), trimMat);
-    helmetBand.position.set(0, 1.43, 0);
-    group.add(helmetBand);
 
     // Assault Rifle
     const gunGroup = new THREE.Group();
@@ -133,7 +247,7 @@ class UnitModels {
 
     group.scale.set(1.3, 1.3, 1.3);
     group.userData = { muzzlePos: muzzle, gunGroup: gunGroup, type: 'machine_gunner', leftLeg, rightLeg };
-    return group;
+    return this.rigInfantry(group, colors, 1.45);
   }
 
   // --- 2. Grenadier (Infantry) ---
@@ -157,19 +271,14 @@ class UnitModels {
     group.add(leftLeg, rightLeg);
 
     // Heavy Torso + Backpack Satchel
-    const torsoGeo = new THREE.BoxGeometry(0.65, 0.7, 0.42);
+    const torsoGeo = ModelGeometry.taperedBox(.575,.7,.42,-.043);
     const torso = new THREE.Mesh(torsoGeo, armorMat);
     torso.position.set(0, 0.88, 0);
     group.add(torso);
 
     const chestStrip = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.13, 0.04), trimMat);
     chestStrip.position.set(0, 0.98, 0.235);
-    const shoulderGeo = new THREE.BoxGeometry(0.15, 0.19, 0.45);
-    const leftShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    const rightShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    leftShoulder.position.set(-0.38, 1.1, 0);
-    rightShoulder.position.set(0.38, 1.1, 0);
-    group.add(chestStrip, leftShoulder, rightShoulder);
+    group.add(chestStrip);
 
     const packGeo = new THREE.BoxGeometry(0.5, 0.5, 0.3);
     const pack = new THREE.Mesh(packGeo, darkSteel);
@@ -188,13 +297,10 @@ class UnitModels {
     const headGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
     const head = new THREE.Mesh(headGeo, skinMat);
     head.position.set(0, 1.34, 0);
-    const helmetGeo = new THREE.BoxGeometry(0.42, 0.22, 0.42);
-    const helmet = new THREE.Mesh(helmetGeo, armorMat);
+    const helmetGeo = new THREE.CylinderGeometry(.19,.282,.24,8);
+    const helmet = new THREE.Mesh(helmetGeo, trimMat);
     helmet.position.set(0, 1.48, 0);
     group.add(head, helmet);
-    const helmetBand = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.06, 0.445), trimMat);
-    helmetBand.position.set(0, 1.46, 0);
-    group.add(helmetBand);
 
     // Grenade Launcher Drum Gun
     const gunGroup = new THREE.Group();
@@ -214,7 +320,7 @@ class UnitModels {
 
     group.scale.set(1.3, 1.3, 1.3);
     group.userData = { muzzlePos: muzzle, gunGroup: gunGroup, type: 'grenadier', leftLeg, rightLeg };
-    return group;
+    return this.rigInfantry(group, colors, 1.48);
   }
 
   // --- 3. Rocket Launcher (Infantry) ---
@@ -238,24 +344,17 @@ class UnitModels {
     group.add(leftLeg, rightLeg);
 
     // Torso & Head
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.68, 0.38), armorMat);
+    const torso = new THREE.Mesh(ModelGeometry.taperedBox(.515,.68,.38,-.044), armorMat);
     torso.position.set(0, 0.88, 0);
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), skinMat);
     head.position.set(0, 1.32, 0);
-    const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 0.4), armorMat);
+    const helmet = new THREE.Mesh(new THREE.CylinderGeometry(.175,.272,.235,8), trimMat);
     helmet.position.set(0, 1.45, 0);
     group.add(torso, head, helmet);
 
     const chestStrip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.13, 0.04), trimMat);
     chestStrip.position.set(0, 0.98, 0.215);
-    const shoulderGeo = new THREE.BoxGeometry(0.15, 0.18, 0.42);
-    const leftShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    const rightShoulder = new THREE.Mesh(shoulderGeo, trimMat);
-    leftShoulder.position.set(-0.35, 1.08, 0);
-    rightShoulder.position.set(0.35, 1.08, 0);
-    const helmetBand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.425), trimMat);
-    helmetBand.position.set(0, 1.43, 0);
-    group.add(chestStrip, leftShoulder, rightShoulder, helmetBand);
+    group.add(chestStrip);
 
     // Shoulder-mounted Bazooka/Rocket Tube
     const launcherGroup = new THREE.Group();
@@ -283,7 +382,7 @@ class UnitModels {
 
     group.scale.set(1.3, 1.3, 1.3);
     group.userData = { muzzlePos: muzzle, gunGroup: launcherGroup, type: 'rocket_launcher', leftLeg, rightLeg };
-    return group;
+    return this.rigInfantry(group, colors, 1.45);
   }
 
   // --- 4. Light Tracks (Ground Vehicle) ---
@@ -304,7 +403,7 @@ class UnitModels {
     rightTread.position.set(0.75, 0, 0);
     group.add(leftTread, rightTread);
     this.addRoadWheels(group, [-0.75, 0.75], 0.25, [-0.7, 0, 0.7], 0.18, 0.4, hullMat);
-    this.addTrackCleats(group, .75, .4, .5, 2.4, darkSteel);
+    const belt = this.addTrackCleats(group, .75, .4, .5, 2.4, darkSteel);
 
     // Chassis Hull
     const hullGeo = ModelGeometry.taperedBox(1.2, 0.5, 2.2, .12);
@@ -339,7 +438,8 @@ class UnitModels {
     group.add(turretGroup);
     group.scale.set(1.4, 1.4, 1.4);
     group.userData = { turret: turretGroup, muzzlePos: muzzle, type: 'light_tracks', wheels: group.userData.wheels };
-    return group;
+    group.userData.belt = belt;
+    return this.rigVehicle(group, colors);
   }
 
   // --- 5. 4x4 Gunner (Jeep / Buggy) ---
@@ -353,21 +453,7 @@ class UnitModels {
     const glassMat = new THREE.MeshLambertMaterial({ color: 0x3388aa, transparent: true, opacity: 0.7 });
 
     // 4 Rugged Tires
-    const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.28, 10);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wheelPositions = [
-      [-0.8, 0.35, 0.85],
-      [0.8, 0.35, 0.85],
-      [-0.8, 0.35, -0.85],
-      [0.8, 0.35, -0.85]
-    ];
-    const wheels = [];
-    wheelPositions.forEach(pos => {
-      const wheel = new THREE.Mesh(wheelGeo, tireMat);
-      wheel.position.set(pos[0], pos[1], pos[2]);
-      group.add(wheel);
-      wheels.push(wheel);
-    });
+    const wheels = this.addRoadWheels(group, [-.8,.8], .35, [-.85,.85], .35, .28, tireMat);
 
     // Buggy Body
     const bodyGeo = new THREE.BoxGeometry(1.2, 0.45, 2.1);
@@ -412,7 +498,7 @@ class UnitModels {
 
     group.scale.set(1.35, 1.35, 1.35);
     group.userData = { turret: gunGroup, muzzlePos: muzzle, type: '4x4_gunner', wheels };
-    return group;
+    return this.rigVehicle(group, colors);
   }
 
   // --- 6. Battle Tank (Heavy Armor) ---
@@ -434,7 +520,7 @@ class UnitModels {
     rightTread.position.set(1.05, 0, 0);
     group.add(leftTread, rightTread);
     this.addRoadWheels(group, [-1.05, 1.05], 0.35, [-1.08, 0, 1.08], 0.26, 0.65, hullMat);
-    this.addTrackCleats(group, 1.05, .65, .7, 3.2, steelMat);
+    const belt = this.addTrackCleats(group, 1.05, .65, .7, 3.2, steelMat);
 
     // Main Heavy Hull
     const hullGeo = ModelGeometry.taperedBox(1.6, 0.65, 3.0, .18);
@@ -488,7 +574,8 @@ class UnitModels {
 
     group.scale.set(1.3, 1.3, 1.3);
     group.userData = { turret: turretGroup, muzzlePos: muzzle, type: 'battle_tank', wheels: group.userData.wheels };
-    return group;
+    group.userData.belt = belt;
+    return this.rigVehicle(group, colors);
   }
 
   // --- 7. Ore Harvester (Resource Hauler) ---
@@ -515,7 +602,7 @@ class UnitModels {
     rightTread.position.set(1.15, 0, 0);
     group.add(leftTread, rightTread);
     this.addRoadWheels(group, [-1.15, 1.15], 0.4, [-1.15, 0, 1.15], 0.3, 0.7, steelMat);
-    this.addTrackCleats(group, 1.15, .7, .8, 3.4, steelMat);
+    const belt = this.addTrackCleats(group, 1.15, .7, .8, 3.4, steelMat);
 
     // Main Industrial Cab & Chassis
     const chassisGeo = new THREE.BoxGeometry(1.8, 0.75, 3.2);
@@ -569,7 +656,8 @@ class UnitModels {
 
     group.scale.set(1.2, 1.2, 1.2);
     group.userData = { drill: drill, oreCargo: oreCargo, type: 'harvester', wheels: group.userData.wheels };
-    return group;
+    group.userData.belt = belt;
+    return this.rigVehicle(group, colors);
   }
 
   // --- 8. Machine Gun Helicopter (Aerial Unit) ---
@@ -579,23 +667,23 @@ class UnitModels {
 
     const bodyMat = new THREE.MeshLambertMaterial({ color: colors.primary });
     const darkMat = new THREE.MeshLambertMaterial({ color: 0x1a2126 });
-    const canopyMat = new THREE.MeshLambertMaterial({ color: 0x2288bb, transparent: true, opacity: 0.75 });
+    const canopyMat = new THREE.MeshPhongMaterial({ color: 0x145063, shininess:52, specular:0x9de6ff });
     const bladeMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
 
     // Fuselage
-    const fuseGeo = new THREE.BoxGeometry(1.1, 0.95, 2.6);
-    const fuse = new THREE.Mesh(fuseGeo, bodyMat);
+    const fuseGeo = new THREE.SphereGeometry(1, 10, 7).scale(.65,.59,1.42);
+    const fuse = new THREE.Mesh(fuseGeo, new THREE.MeshLambertMaterial({color:0x39444a}));
     fuse.position.set(0, 0, 0);
     group.add(fuse);
 
     // Canopy Glass
-    const canopyGeo = new THREE.BoxGeometry(0.9, 0.6, 1.0);
+    const canopyGeo = new THREE.SphereGeometry(1, 10, 6).scale(.57,.415,.75);
     const canopy = new THREE.Mesh(canopyGeo, canopyMat);
     canopy.position.set(0, 0.2, 0.9);
     group.add(canopy);
 
     // Tail Boom & Stabilizer
-    const boomGeo = new THREE.BoxGeometry(0.3, 0.35, 2.2);
+    const boomGeo = new THREE.CylinderGeometry(.28,.108,2.36,8).rotateX(Math.PI/2);
     const boom = new THREE.Mesh(boomGeo, bodyMat);
     boom.position.set(0, 0.1, -2.0);
     group.add(boom);
@@ -624,6 +712,31 @@ class UnitModels {
     const blade2Geo = new THREE.BoxGeometry(0.22, 0.04, 4.2);
     const blade2 = new THREE.Mesh(blade2Geo, bladeMat);
     rotorGroup.add(blade1, blade2);
+    const tips = [], skids = [];
+    for (const s of [-1,1]) {
+      tips.push([.2,.05,.24,s*2,0,0],[.24,.05,.2,0,0,s*2]);
+      skids.push([.08,.09,2.23,s*.61,-.71,0],[.08,.48,.09,s*.54,-.5,-.65,0,0,s*.37],
+        [.08,.48,.09,s*.54,-.5,.68,0,0,s*.37],[.25,.26,.91,s*.57,.17,-.38]);
+    }
+    rotorGroup.add(new THREE.Mesh(ModelGeometry.boxes(tips),new THREE.MeshLambertMaterial({color:0xffae2e})));
+    group.add(new THREE.Mesh(ModelGeometry.boxes(skids),darkMat));
+    const ducts = [], markings = [];
+    for (const side of [-1, 1]) {
+      ducts.push(new THREE.CylinderGeometry(.193,.151,1.22,8).rotateX(Math.PI/2).translate(side*.54,.21,-.344));
+      markings.push([.28,.065,.138,side*.537,.384,-.53]);
+    }
+    markings.push([.31,.44,.138,0,.1,-2.36],[.27,.38,.138,0,.1,-2.6],
+      [.085,.075,.73,0,.58,.88,.018]);
+    group.add(new THREE.Mesh(ModelGeometry.merge(ducts),bodyMat),
+      new THREE.Mesh(ModelGeometry.boxes(markings),new THREE.MeshLambertMaterial({color:0xebe8cb})),
+      new THREE.Mesh(ModelGeometry.boxes([[1.27,.086,.27,0,.18,-2.73],[.081,.55,.095,0,.383,1.46,-.49]]),darkMat));
+    const sweep = [];
+    for (let i = 0; i < 4; i++) {
+      sweep.push(new THREE.RingGeometry(1.42,2.09,10,1,i*Math.PI/2-.55,.55).rotateX(-Math.PI/2));
+    }
+    rotorGroup.add(new THREE.Mesh(ModelGeometry.merge(sweep),new THREE.MeshBasicMaterial({
+      color:0xe4eddf, transparent:true, opacity:.145, depthWrite:false, side:THREE.DoubleSide
+    })));
     group.add(rotorGroup);
 
     // Dual Chin Machine Guns & Rocket Pods
@@ -653,7 +766,7 @@ class UnitModels {
       flightHeight: 12,
       type: 'helicopter'
     };
-    return group;
+    return ModelGeometry.finish(group,1.76,[tailRotor]);
   }
 
   // --- 9. Harrier Jet (Aerial Strike Fighter) ---
@@ -673,7 +786,7 @@ class UnitModels {
     group.add(fuse);
 
     // Cockpit
-    const cockpitGeo = new THREE.BoxGeometry(0.5, 0.4, 1.2);
+    const cockpitGeo = new THREE.SphereGeometry(1,10,6).scale(.32,.3,.79);
     const cockpit = new THREE.Mesh(cockpitGeo, canopyMat);
     cockpit.position.set(0, 0.35, 0.6);
     group.add(cockpit);
@@ -701,16 +814,20 @@ class UnitModels {
     group.add(fin);
 
     // Jet Engine Exhaust Glow
-    const exhaustGeo = new THREE.CylinderGeometry(0.2, 0.25, 0.4, 8);
+    const exhaustGeo = new THREE.CylinderGeometry(.32, .045, 1.6, 8);
     exhaustGeo.rotateX(Math.PI / 2);
     const exhaustMat = new THREE.MeshBasicMaterial({ color: 0x00d4ff });
     const exhaust = new THREE.Mesh(exhaustGeo, exhaustMat);
-    exhaust.position.set(0, 0, -1.8);
+    exhaust.position.set(0, 0, -2.47);
     group.add(exhaust);
+    group.add(new THREE.Mesh(ModelGeometry.boxes([
+      [.2,.1,1.18,-1.63,0,-1.04,0,.36],[.2,.1,1.18,1.63,0,-1.04,0,-.36],
+      [.64,.13,1.84,-.565,.06,-.69],[.64,.13,1.84,.565,.06,-.69]
+    ]),darkMat));
 
     group.scale.set(1.3, 1.3, 1.3);
-    group.userData = { isAerial: true, flightHeight: 22, type: 'harrier_jet' };
-    return group;
+    group.userData = { isAerial: true, flightHeight: 22, type: 'harrier_jet', exhaust };
+    return ModelGeometry.finish(group,1.76);
   }
 
   // --- 10. Combat Engineer (Building Capture Specialist) ---
@@ -752,7 +869,7 @@ class UnitModels {
     // Head with Safety Helmet
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), skinMat);
     head.position.set(0, 1.3, 0);
-    const hat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.42), hardHatMat);
+    const hat = new THREE.Mesh(new THREE.CylinderGeometry(.18,.28,.235,8), hardHatMat);
     hat.position.set(0, 1.45, 0);
     group.add(head, hat);
 
@@ -767,7 +884,7 @@ class UnitModels {
 
     group.scale.set(1.25, 1.25, 1.25);
     group.userData = { isEngineer: true, type: 'engineer', leftLeg, rightLeg };
-    return group;
+    return this.rigInfantry(group, colors, 1.45);
   }
 
   // --- 11. Laser Colossus (High-Tech Super Unit) ---
@@ -858,6 +975,6 @@ class UnitModels {
       type: 'laser_colossus',
       wheels: group.userData.wheels
     };
-    return group;
+    return this.rigVehicle(group, colors);
   }
 }

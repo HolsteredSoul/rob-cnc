@@ -1,5 +1,5 @@
 // ==========================================================================
-// Command & Conquer RTS - Smooth Mountainous 3D Terrain & Procedural Trees
+// Operation Vanguard • seed-based terrain, vegetation and weather
 // ==========================================================================
 
 class Terrain {
@@ -43,6 +43,12 @@ class Terrain {
     this.random = Terrain.randomStream((mission.id * 7919 + seed) * 1337);
     this.sites = sites;
     this.start = mission.playerStart;
+    this.starterSpots = (mission.starterUnits || []).map(u => ({
+      x: this.start.x + u.offset[0] * this.tileSize,
+      z: this.start.z + u.offset[1] * this.tileSize
+    }));
+    this.enemyStart = mission.enemyStart;
+    this.fields = mission.oreFields;
     this.protectedZones = [
       { ...mission.playerStart, radius: 19 }, { ...mission.enemyStart, radius: 24 },
       ...mission.oreFields.map(o => ({ ...o, radius: o.radius + 3 })),
@@ -63,35 +69,80 @@ class Terrain {
     });
   }
 
-// Flat terrain implementation
-// Elevation always returns 0 (base height)
-getElevation(wx, wz) {
-  return 0;
-}
-
-// Generate a simple flat plane with texture
-generateTerrainMesh() {
-  if (this.groundMesh) {
-    if (typeof SceneResources !== 'undefined') SceneResources.removeAndDispose(this.scene, [this.groundMesh]);
-    else this.scene.remove(this.groundMesh);
+  // Relief is visual only so picking, pathfinding and foundations agree.
+  getElevation(wx, wz) {
+    return 0;
   }
 
-  const geo = new THREE.PlaneGeometry(this.worldWidth, this.worldHeight, 1, 1);
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(this.worldWidth / 2, 0, this.worldHeight / 2);
+  generateTerrainMesh() {
+    if (this.groundMesh) {
+      if (typeof SceneResources !== 'undefined') SceneResources.removeAndDispose(this.scene, [this.groundMesh]);
+      else this.scene.remove(this.groundMesh);
+    }
 
-  const texture = this.createTerrainTexture();
-  const material = new THREE.MeshStandardMaterial({
-    map: texture,
-    roughness: 0.85,
-    metalness: 0.12,
-    flatShading: false
-  });
+    const geo = new THREE.PlaneGeometry(this.worldWidth, this.worldHeight, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(this.worldWidth / 2, 0, this.worldHeight / 2);
 
-  this.groundMesh = new THREE.Mesh(geo, material);
-  this.groundMesh.receiveShadow = true;
-  this.scene.add(this.groundMesh);
-}
+    const material = new THREE.MeshStandardMaterial({
+      map: this.createTerrainTexture(), roughness: .96,
+      color: this.biome === 'temperate' ? 0xffffff : 0xd8d8d8
+    });
+    this.wind = { value: new THREE.Vector2() };
+    if (this.start) {
+      // Two scales from a single seamless tile. Keep it on the material
+      // so the normal scene resource cleanup owns both ground textures.
+      material.detail = this.createDetailTile();
+      material.onBeforeCompile = shader => {
+        shader.uniforms.soilTile = { value: material.detail };
+        shader.uniforms.cloudDrift = this.wind;
+        shader.fragmentShader = 'uniform sampler2D soilTile; uniform vec2 cloudDrift;\n' +
+          shader.fragmentShader.replace('#include <map_fragment>', `
+            #include <map_fragment>
+            vec2 grit = texture2D(soilTile, vUv * 19.0).rb;
+            float shade = smoothstep(.39, .69, texture2D(soilTile, vUv * 1.45 + cloudDrift).g);
+            diffuseColor.rgb *= 1.0 + dot(grit - .5, vec2(.26, .17));
+            diffuseColor.rgb *= mix(vec3(1.04,1.02,.99), vec3(.76,.81,.89), shade);
+          `);
+      };
+    }
+
+    this.groundMesh = new THREE.Mesh(geo, material);
+    this.groundMesh.receiveShadow = true;
+    this.scene.add(this.groundMesh);
+  }
+
+  createDetailTile() {
+    const rng = Terrain.randomStream(413);
+    const pixels = new Uint8ClampedArray(256 * 256 * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = rng() * 255;
+      pixels[i+1] = pixels[i+2] = 128;
+      pixels[i+3] = 255;
+    }
+    // Wrap each octave at the texture edges, including its derivatives.
+    for (const [size, channel, amplitude] of [[4,1,185],[8,1,85],[16,1,48],[32,1,24],[64,2,200],[128,2,135]]) {
+      const values = Float32Array.from({ length: size * size }, () => (rng() - .5) * amplitude);
+      for (let z = 0; z < 256; z++) {
+        const v = z * size / 256, row = v | 0, fz = v - row;
+        const t = fz * fz * (3 - 2 * fz);
+        const a = row * size, b = (row + 1) % size * size;
+        for (let x = 0; x < 256; x++) {
+          const u = x * size / 256, i = u | 0, j = (i + 1) % size, fx = u - i;
+          const s = fx * fx * (3 - 2 * fx);
+          const top = values[a+i] * (1-s) + values[a+j] * s;
+          const bottom = values[b+i] * (1-s) + values[b+j] * s;
+          pixels[(x + z*256)*4 + channel] += top * (1-t) + bottom * t;
+        }
+      }
+    }
+    const tile = new THREE.DataTexture(new Uint8Array(pixels.buffer), 256, 256, THREE.RGBAFormat);
+    tile.wrapS = tile.wrapT = THREE.RepeatWrapping;
+    tile.magFilter = THREE.LinearFilter;
+    tile.minFilter = THREE.LinearMipmapLinearFilter;
+    tile.generateMipmaps = tile.needsUpdate = true;
+    return tile;
+  }
 
   applyBiomeAtmosphere() {
     if (!this.scene) return;
@@ -115,184 +166,192 @@ generateTerrainMesh() {
     const ctx = canvas.getContext('2d');
     const biome = this.biome;
 
-    let colGrass = '#53693c';
-    let colDirt = '#816840';
-    let colRock = '#485a45';
-    let colAccent = '#93a052';
-
-    if (biome === 'desert') {
-      colGrass = '#c4a36a';
-      colDirt = '#9c7a45';
-      colRock = '#6b4e2c';
-      colAccent = '#e0c07a';
-    } else if (biome === 'snow') {
-      colGrass = '#d8e2e8';
-      colDirt = '#8a9aa4';
-      colRock = '#4a5860';
-      colAccent = '#f4f7fa';
-    }
-
-    // Keep this texture deterministic: the same mission now has recognisable
-    // navigation cues instead of a different camouflage pattern every load.
+    const desert = biome === 'desert', snow = biome === 'snow';
+    const palette = desert ? [[110,59,38],[181,111,68],[213,155,95],[229,191,130]]
+      : snow ? [[66,91,109],[129,158,180],[188,213,224],[221,231,240]]
+      : [[39,59,43],[69,94,52],[110,126,69],[142,108,74]];
     const random = Terrain.randomStream((this.seed || 0) +
-      (biome === 'desert' ? 0x6d2b79f5 : biome === 'snow' ? 0x39a4d9c1 : 0x184d3a71));
-    const wx = (worldX) => worldX / this.worldWidth * canvas.width;
-    const wz = (worldZ) => worldZ / this.worldHeight * canvas.height;
-    const clearing = (x, z, radius, color) => {
-      const radiusPx = radius * canvas.width / this.worldWidth;
-      const grad = ctx.createRadialGradient(wx(x), wz(z), radiusPx * 0.3, wx(x), wz(z), radiusPx);
-      grad.addColorStop(0, color);
-      grad.addColorStop(0.72, color);
-      grad.addColorStop(1, 'transparent');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(wx(x), wz(z), radiusPx, 0, Math.PI * 2);
-      ctx.fill();
-    };
-
-    ctx.fillStyle = colGrass;
+      (desert ? 0x6d2b79f5 : snow ? 0x39a4d9c1 : 0x184d3a71));
+    // The lobby needs only a placeholder. During deployment generate a
+    // height and moisture field at increasingly fine scales.
+    ctx.fillStyle = '#53693c';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const blobCount = biome === 'desert' ? 260 : (biome === 'snow' ? 240 : 340);
-    for (let i = 0; i < blobCount; i++) {
-      const x = random() * canvas.width;
-      const y = random() * canvas.height;
-      const r = (biome === 'snow' ? 12 : 20) + random() * (biome === 'desert' ? 80 : 55);
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, random() > 0.5 ? colDirt : colRock);
-      grad.addColorStop(1, 'transparent');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    if (biome === 'desert') {
-      // Mission 2: a broad canyon track and the central rich-ore basin.
-      clearing(40, 40, 7, 'rgba(111, 79, 38, 0.42)');
-      clearing(160, 160, 7, 'rgba(111, 79, 38, 0.42)');
-      clearing(100, 100, 12, 'rgba(126, 91, 42, 0.46)');
-      ctx.strokeStyle = 'rgba(93, 66, 35, 0.48)';
-      ctx.lineWidth = 26;
-      ctx.beginPath();
-      ctx.moveTo(wx(25), wz(35));
-      ctx.quadraticCurveTo(wx(92), wz(88), wx(175), wz(165));
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(226, 188, 112, 0.18)';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(wx(25), wz(35));
-      ctx.quadraticCurveTo(wx(92), wz(88), wx(175), wz(165));
-      ctx.stroke();
-      ctx.fillStyle = colAccent;
-      for (let i = 0; i < 40; i++) {
-        ctx.globalAlpha = 0.15;
-        ctx.fillRect(random() * 1024, random() * 1024, 80 + random() * 120, 6);
-      }
-      ctx.globalAlpha = 1;
-    } else if (biome === 'snow') {
-      // Mission 3: packed deployment pads linked by an exposed snow route.
-      clearing(45, 45, 8, 'rgba(114, 135, 145, 0.34)');
-      clearing(155, 155, 8, 'rgba(114, 135, 145, 0.34)');
-      clearing(100, 60, 7, 'rgba(102, 124, 136, 0.26)');
-      clearing(100, 140, 7, 'rgba(102, 124, 136, 0.26)');
-      ctx.strokeStyle = 'rgba(102, 124, 136, 0.38)';
-      ctx.lineWidth = 15;
-      ctx.beginPath();
-      ctx.moveTo(wx(35), wz(42));
-      ctx.lineTo(wx(100), wz(60));
-      ctx.lineTo(wx(100), wz(140));
-      ctx.lineTo(wx(165), wz(158));
-      ctx.stroke();
-      ctx.fillStyle = colAccent;
-      for (let i = 0; i < 900; i++) {
-        ctx.globalAlpha = 0.25 + random() * 0.5;
-        const r = 1 + random() * 2.5;
-        ctx.beginPath();
-        ctx.arc(random() * 1024, random() * 1024, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 0.35;
-      ctx.fillStyle = colDirt;
-      ctx.fillRect(0, 420, 1024, 28);
-      ctx.fillRect(0, 710, 1024, 18);
-      ctx.globalAlpha = 1;
-    } else {
-      // Mission 1: worn forward-base clearings and a visible approach road.
-      clearing(45, 45, 8, 'rgba(91, 77, 52, 0.50)');
-      clearing(155, 155, 8, 'rgba(91, 77, 52, 0.50)');
-      clearing(55, 65, 6, 'rgba(102, 87, 53, 0.42)');
-      ctx.strokeStyle = 'rgba(55, 48, 36, 0.58)';
-      ctx.lineWidth = 15;
-      ctx.beginPath();
-      ctx.moveTo(wx(35), wz(42));
-      ctx.quadraticCurveTo(wx(60), wz(56), wx(55), wz(65));
-      ctx.quadraticCurveTo(wx(108), wz(96), wx(165), wz(158));
-      ctx.moveTo(wx(55), wz(65));
-      ctx.quadraticCurveTo(wx(90), wz(55), wx(125), wz(72));
-      ctx.stroke();
-    }
-
-    // Fine ground grain breaks up the broad colour patches without extra
-    // ground meshes, collision cells, or textures. Use the local seeded RNG.
-    for (let i = 0; i < 14000; i++) {
-      ctx.globalAlpha = .07 + random() * .12;
-      ctx.fillStyle = i % 3 === 0 ? colAccent : (i % 3 === 1 ? colDirt : colRock);
-      ctx.fillRect(random() * 1024, random() * 1024, .7 + random() * 1.5, .7 + random() * 2.4);
-    }
-    ctx.globalAlpha = 1;
     if (this.start) {
-      // Vehicle tracks connect the three sites even when the layout changes.
-      const route = [this.start, ...this.sites, { x: 155, z: 155 }];
-      const dust = biome === 'snow' ? '#637d91' : biome === 'desert' ? '#593923' : '#c7975a';
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      for (const [width, alpha] of [[22,.12],[17,.17],[11,.21]]) {
-        ctx.strokeStyle = dust;
-        ctx.lineWidth = width;
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        route.forEach((point,i) => {
-          if (!i) ctx.moveTo(wx(point.x),wz(point.z));
-          else ctx.lineTo(wx(point.x),wz(point.z));
-        });
-        ctx.stroke();
+      const noise = document.createElement('canvas');
+      const nc = noise.getContext('2d');
+      for (const [size, opacity] of [[10,1],[22,.41],[48,.27],[96,.17],[224,.13],[512,.08]]) {
+        noise.width = size;
+        noise.height = desert ? size * 2 : size;
+        const data = nc.createImageData(size, noise.height);
+        for (let i = 0; i < data.data.length; i += 4) {
+          data.data[i] = random() * 255;
+          data.data[i+1] = random() * 255;
+          data.data[i+3] = 255;
+        }
+        nc.putImageData(data, 0, 0);
+        ctx.globalAlpha = opacity;
+        ctx.drawImage(noise, 0, 0, canvas.width, canvas.height);
       }
       ctx.globalAlpha = 1;
-      for (const p of this.sites) clearing(p.x, p.z, 11, 'rgba(85,73,57,.48)');
-      // Broken paving and hazard stripes mark the apron around the HQ.
-      const x0 = wx(Math.floor(this.start.x/2)*2 + 4);
-      const z0 = wz(Math.floor(this.start.z/2)*2 + 4);
-      clearing(x0 / canvas.width * this.worldWidth, z0 / canvas.height * this.worldHeight, 12, 'rgba(57,46,35,.55)');
-      for (let z = -3; z < 3; z++) for (let x = -3; x < 3; x++) {
-        ctx.globalAlpha = .48 + .35 * random();
-        ctx.fillStyle = '#62625b';
-        ctx.fillRect(x0 + x*10, z0 + z*10, 9.4, 9.4);
+      const surface = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const pixels = surface.data;
+      // Sample ahead to light small ridges without disturbing unit heights.
+      const neighbor = 4 * (canvas.width + 1) + 1;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const t = (pixels[i] - 127) * .024 + 1.52;
+        const v = t < 0 ? 0 : t > 2.999 ? 2.999 : t;
+        const k = v | 0, f = v-k;
+        const a = palette[k], b = palette[k+1];
+        const rise = i + neighbor < pixels.length ? pixels[i+neighbor] - pixels[i+1] : 0;
+        const relief = .32 * (pixels[i+1] - 128) + 1.38 * rise;
+        for (let c = 0; c < 3; c++) pixels[i+c] = a[c] * (1-f) + b[c] * f + relief;
       }
-      ctx.fillStyle = '#ffc15c';
-      for (let x = -18; x <= 18; x += 6) ctx.fillRect(x0+x, z0+24, 3, 2);
-      ctx.globalAlpha = 1;
-    }
-    // Layer several scales of translucent grain into the existing texture.
-    // A single upload gives small ground detail without a per-frame pass.
-    const noise = document.createElement('canvas');
-    const nc = noise.getContext('2d');
-    for (const size of (this.start ? [96, 320, 1024] : [])) {
-      noise.width = noise.height = size;
-      const data = nc.createImageData(size, size);
-      for (let i = 0; i < data.data.length; i += 4) {
-        const shade = random() < .5 ? 0 : 255;
-        data.data[i] = data.data[i+1] = data.data[i+2] = shade;
-        data.data[i+3] = random() * (size === 1024 ? 17 : 13);
-      }
-      nc.putImageData(data, 0, 0);
-      ctx.drawImage(noise, 0, 0, canvas.width, canvas.height);
+      ctx.putImageData(surface, 0, 0);
+
+      ctx.save();
+      ctx.scale(canvas.width / this.worldWidth, canvas.height / this.worldHeight);
+      this.paintSupplyRoutes(ctx, random);
+      ctx.restore();
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.anisotropy = 4;
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.RepeatWrapping;
     return texture;
+  }
+
+  groundShade(ctx, x, z, r, color, edge = 'transparent') {
+    const grad = ctx.createRadialGradient(x, z, r*.14, x, z, r);
+    grad.addColorStop(0, color);
+    grad.addColorStop(1, edge);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x-r, z-r, 2*r, 2*r);
+  }
+
+  paintSupplyRoutes(ctx, rng) {
+    const snow = this.biome === 'snow', sand = this.biome === 'desert';
+    const earth = snow ? '#7d97ae' : sand ? '#966440' : '#a6845a';
+    const rut = snow ? '#354858' : sand ? '#663e2a' : '#483727';
+    const dust = snow ? '#d7edf8' : sand ? '#f8c387' : '#d1b185';
+    const origin = this.worldToGrid(this.start.x, this.start.z);
+    const home = {x: (origin.gx+2)*this.tileSize, z: (origin.gz+2)*this.tileSize};
+    const route = [home, ...this.sites, this.enemyStart];
+    this.roadMask = new Uint8Array(this.width * this.height);
+    ctx.lineCap = ctx.lineJoin = 'round';
+
+    // Sample each bend at regular intervals. Offset the tracks along the
+    // local normal, so they follow the curve through every outpost.
+    const road = (a, b, bend, width) => {
+      const length = Math.hypot(b.x-a.x, b.z-a.z);
+      if (!length) return;
+      const dx = (b.x-a.x)/length, dz = (b.z-a.z)/length;
+      const points = [], count = Math.ceil(length * 3);
+      for (let i = 0; i <= count; i++) {
+        const t = i/count;
+        const d = Math.sin(t*Math.PI)*bend + Math.sin(t*Math.PI*2)*1.4;
+        const x = a.x + t*(b.x-a.x) - d*dz;
+        const z = a.z + t*(b.z-a.z) + d*dx;
+        const slope = (Math.cos(t*Math.PI)*bend + Math.cos(t*Math.PI*2)*2.8) * Math.PI / length;
+        const n = Math.hypot(1, slope);
+        points.push({ x, z, nx: -(dz + slope*dx)/n, nz: (dx - slope*dz)/n });
+        const { gx, gz } = this.worldToGrid(x, z);
+        for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+          if (gx+k < 0 || gx+k >= this.width || gz+j < 0 || gz+j >= this.height) continue;
+          this.roadMask[(gz+j)*this.width+gx+k] = 1;
+        }
+      }
+      const stroke = (offset, w, color, opacity) => {
+        ctx.lineWidth = w*width;
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = opacity;
+        ctx.beginPath();
+        for (const {x,z,nx,nz} of points) {
+          const u = width*(offset + (rng()-.5)*.1);
+          ctx.lineTo(x + nx*u, z + nz*u);
+        }
+        ctx.stroke();
+      };
+      for (const w of [8.5,7,6,5,4.3]) stroke(0, w, earth, .2);
+      stroke(0, 3.75, dust, .16);
+      for (const side of [-1,1]) {
+        stroke(side*1.15, 1.14, earth, .35);
+        stroke(side*1.22, .66, rut, .24);
+        stroke(side*1.18, .31, rut, .22);
+        stroke(side*.91, .18, dust, .48);
+      }
+      // Irregular banks, tread marks and splash of gravel across the tracks.
+      for (const {x,z,nx,nz} of points) {
+        for (let j = 0; j < 8; j++) {
+          const s = (rng()-.5) * width * 9;
+          const radius = rng() * (Math.abs(s) > 2 ? .86 : .25);
+          ctx.globalAlpha = .06+rng()*.2;
+          ctx.fillStyle = j%3 === 0 ? dust : j%3 === 1 ? earth : rut;
+          ctx.beginPath();
+          ctx.arc(x+nx*s,z+nz*s,radius,0,Math.PI*2);
+          ctx.fill();
+        }
+        if (rng() > .35) {
+          ctx.strokeStyle = rut;
+          ctx.globalAlpha = rng()*.4;
+          ctx.lineWidth = .13;
+          for (const side of [-1,1]) {
+            ctx.beginPath();
+            ctx.moveTo(x+nx*width*side*.98, z+nz*width*side*.98);
+            ctx.lineTo(x+nx*width*side*1.45+.11*nz, z+nz*width*side*1.45-.11*nx);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    };
+    for (let i = 1; i < route.length; i++) road(route[i-1],route[i], i%2 ? -4 : 4, 1);
+    const first = this.fields[0], last = this.fields[this.fields.length-1];
+    if (first) {
+      road(home,first,3,.81);
+      road(first,{x:0,z:first.z+16},6,.81);
+    }
+    if (last) road(this.enemyStart,last,-3,.81);
+    for (const field of this.fields) {
+      const { x, z, radius } = field;
+      this.groundShade(ctx,x,z,radius*1.5,'rgba(46,32,25,.91)');
+      for (let i=0; i<290; i++) {
+        const angle = rng()*Math.PI*2, d = rng()*radius*1.21;
+        const u = x + Math.cos(angle)*d, v = z + Math.sin(angle)*d;
+        const r = .06+rng()*.37;
+        ctx.globalAlpha = .25+rng()*.42;
+        ctx.fillStyle = i%4 === 0 ? '#dd9c39' : '#493929';
+        ctx.fillRect(u,v,r,r*.75);
+      }
+      ctx.globalAlpha = 1;
+    }
+    for (const p of [home,...this.sites]) {
+      this.groundShade(ctx,p.x,p.z,11,earth);
+      this.groundShade(ctx,p.x,p.z,9,'rgba(52,46,39,.74)');
+      const hq = p === home;
+      ctx.save();
+      ctx.translate(p.x, p.z + (hq ? 0 : -6));
+      const w = hq ? 3 : 2, h = hq ? 3 : 1;
+      for (let z = -h; z < h; z++) for (let x = -w; x < w; x++) {
+        ctx.globalAlpha = .56 + .29*rng();
+        ctx.fillStyle = rng() > .5 ? '#747677' : '#636768';
+        ctx.fillRect(x*2, z*2, 1.92, 1.92);
+        ctx.fillStyle = '#989898';
+        ctx.fillRect(x*2, z*2, 1.9, .12);
+        ctx.fillStyle = '#444444';
+        ctx.fillRect(x*2+.23, z*2+.23, .16, .16);
+      }
+      ctx.globalAlpha = .8;
+      ctx.fillStyle = '#252829';
+      ctx.fillRect(-3, h*2-.74, 6, .58);
+      ctx.fillStyle = '#fdb953';
+      for (let x = -2.95; x < 2.85; x+=.76) {
+        ctx.beginPath();
+        ctx.moveTo(x, h*2-.16); ctx.lineTo(x+.36, h*2-.16);
+        ctx.lineTo(x+.62,h*2-.74); ctx.lineTo(x+.26,h*2-.74);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
   }
 
   // Setup level environment with ore fields, rock formations, and 3D tree groves
@@ -306,6 +365,10 @@ generateTerrainMesh() {
     this.oreDeposits = [];
     this.obstacles = [];
     this.trees = [];
+    this.elapsed = 0;
+    this.weather = null;
+    this.spindrift = null;
+    this.dressing = null;
     this.grid.fill(0);
 
     // 2. Generate Ore / Gold Crystal Fields on terrain elevation
@@ -321,7 +384,23 @@ generateTerrainMesh() {
 
     // 4. Generate 3D Procedural Tree Groves across valleys and hillsides
     this.generateForestGroves();
-    if (this.start) this.addDressing();
+    if (this.start) {
+      // Bake contact shadows into the ground under rocks and foliage. This
+      // keeps props anchored even on touch devices without real-time shadows.
+      const canvas = this.groundMesh.material.map.image;
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(canvas.width / this.worldWidth, canvas.height / this.worldHeight);
+      for (const prop of [...this.trees, ...this.obstacles]) {
+        const {x,z} = prop.position;
+        const size = prop.scale.x;
+        this.groundShade(ctx,x,z,2.9*size,'rgba(20,23,16,.53)');
+        this.groundShade(ctx,x-.35*size,z-.25*size,1.32*size,'rgba(14,12,13,.76)');
+      }
+      ctx.restore();
+      this.groundMesh.material.map.needsUpdate = true;
+      this.addDressing();
+    }
   }
 
   // Interactive 3D shimmering gold crystals matching terrain elevation
@@ -332,12 +411,20 @@ generateTerrainMesh() {
       new THREE.ConeGeometry(.25, .7, 5).translate(0, 2.05, 0)
     ]);
 
+    const p = crystalGeo.attributes.position;
+    const colors = [];
+    for (let i=0; i<p.count; i++) {
+      const y = p.getY(i);
+      const c = y < .1 ? 0x884620 : y < 2 ? 0xffbf33 : 0xfff6ae;
+      colors.push(...new THREE.Color(c).toArray());
+    }
+    crystalGeo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
     const goldMaterial = new THREE.MeshStandardMaterial({
-      color: 0xc69a32,
-      emissive: 0x5b3807,
-      emissiveIntensity: 0.18,
-      roughness: 0.7,
-      metalness: 0.15,
+      vertexColors: true,
+      emissive: 0xb16c0b,
+      emissiveIntensity: .25,
+      roughness: .38,
+      metalness: .17,
       flatShading: true
     });
 
@@ -345,6 +432,7 @@ generateTerrainMesh() {
     const groundY = this.getElevation(centerX, centerZ);
     fieldGroup.position.set(centerX, groundY, centerZ);
     const crystalParts = [];
+    const tips = [];
 
     for (let i = 0; i < crystalsPerField; i++) {
       const angle = (i / crystalsPerField) * Math.PI * 2 + this.random() * 0.5;
@@ -361,6 +449,7 @@ generateTerrainMesh() {
       const scale = 0.7 + this.random() * 0.7;
       crystal.scale.set(scale, scale * (1 + this.random() * 0.5), scale);
       crystal.updateMatrix();
+      tips.push(new THREE.Vector3(0,2.4,0).applyMatrix4(crystal.matrix));
       crystalParts.push(crystalGeo.clone().applyMatrix4(crystal.matrix));
       // Decorative offshoots follow each crystal's existing transform. They
       // add no resource nodes or collision cells.
@@ -377,6 +466,26 @@ generateTerrainMesh() {
     oreLight.position.set(0, 3.5, 0);
     fieldGroup.add(oreLight);
 
+    // A small four-point glint jumps between actual tips at zero opacity.
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    this.groundShade(ctx,32,32,32,'rgba(255,198,36,.68)');
+    ctx.fillStyle = '#fffce8';
+    ctx.beginPath();
+    for (let i=0; i<8; i++) {
+      const r = i%2 ? 4 : 32;
+      ctx.lineTo(32+r*Math.cos(i*Math.PI/4),32+r*Math.sin(i*Math.PI/4));
+    }
+    ctx.fill();
+    const glint = new THREE.Points(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
+      new THREE.PointsMaterial({
+        map: new THREE.CanvasTexture(canvas), size: 3.2, transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0
+      }));
+    glint.material.defines = { FIELD_PARTICLE: 1 };
+    fieldGroup.add(glint);
     this.scene.add(fieldGroup);
 
     const oreNode = {
@@ -387,6 +496,7 @@ generateTerrainMesh() {
       maxOre: richness,
       mesh: fieldGroup,
       light: oreLight,
+      glint, tips, goldMaterial,
       active: true
     };
 
@@ -481,12 +591,37 @@ generateTerrainMesh() {
     });
   }
 
+  pineTier(tier, size, phase) {
+    // Alternating long boughs and short ones keep the outline broken.
+    const cone = new THREE.ConeGeometry(1, 1.95, 18, 1, true);
+    const p = cone.attributes.position;
+    const tint = [];
+    for (let i = 0; i < p.count; i++) {
+      const k = i%18, long = k%2 === 1;
+      const s = Math.sin(k*1.78 + phase + tier);
+      const length = (long ? 1.5 : .88) + .22*s;
+      if (p.getY(i) < 0) {
+        p.setXYZ(i, length*p.getX(i), -.67+s*.22 - (long ? .32 : 0), length*p.getZ(i));
+        const c = (long ? .85 : .58) + s*.16 + tier*.085;
+        tint.push(c,c,c*.91);
+      } else {
+        tint.push(.72+tier*.12,.78+tier*.12,.7+tier*.12);
+      }
+    }
+    cone.setAttribute('color', new THREE.Float32BufferAttribute(tint,3));
+    cone.computeVertexNormals();
+    return cone.scale(size,size,size).rotateY(tier*.46 + phase);
+  }
+
   createTemperateTree() {
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x3e2723 });
     const variation = this.random();
     const isPine = this.random() > .35;
-    const leafMat = new THREE.MeshLambertMaterial({ color: isPine
-      ? (variation > .5 ? 0x304b36 : 0x3d5940) : 0x536b39 });
+    const leafMat = new THREE.MeshLambertMaterial({
+      vertexColors: isPine, side: isPine ? THREE.DoubleSide : THREE.FrontSide,
+      color: isPine ? (variation > .5 ? 0x325638 : 0x416844) :
+        (variation > .5 ? 0x748837 : 0x61773a)
+    });
     const group = new THREE.Group();
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.8, 6), trunkMat);
     trunk.position.set(0, 0.9, 0);
@@ -494,18 +629,20 @@ generateTerrainMesh() {
     group.add(trunk);
     const crown = [];
     if (isPine) {
-      for (let tier = 0; tier < 3; tier++) {
-        const ts = 1 - tier * 0.22;
-        const cone = new THREE.ConeGeometry(1.4, 2.2, 7);
-        cone.scale(ts, ts, ts * (.85 + variation * .15));
-        cone.rotateY(tier * .55 + variation);
-        cone.translate(Math.sin(tier * 2 + variation) * .12, 1.8 + tier * 1.1, 0);
-        crown.push(cone);
+      for (let tier = 0; tier < 6; tier++) {
+        const ts = 1 - tier*.13;
+        crown.push(this.pineTier(tier,ts,variation)
+          .translate(Math.sin(tier*2 + variation)*.09, 1.82 + tier*.56, 0));
       }
     } else {
       crown.push(new THREE.DodecahedronGeometry(.95, 0).scale(1.1, 1.2, 1).translate(0, 2.35, 0));
       crown.push(new THREE.DodecahedronGeometry(.8, 0).translate(-.55, 1.85, .23));
       crown.push(new THREE.DodecahedronGeometry(.75, 0).translate(.56, 2.05, -.25));
+      for (let i=0; i<5; i++) {
+        const a = i * 1.26;
+        crown.push(new THREE.IcosahedronGeometry(.61+.1*Math.cos(a))
+          .translate(.84*Math.cos(a),2.35+.42*Math.sin(a*2),.8*Math.sin(a)));
+      }
     }
     const canopy = new THREE.Mesh(ModelGeometry.merge(crown), leafMat);
     canopy.castShadow = true;
@@ -552,21 +689,19 @@ generateTerrainMesh() {
 
   createSnowPine() {
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x3a332c });
-    const needleMat = new THREE.MeshLambertMaterial({ color: 0x4d5c58 });
-    const snowMat = new THREE.MeshLambertMaterial({ color: 0xe8eef2 });
+    const needleMat = new THREE.MeshLambertMaterial({ color: 0x355550, vertexColors: true, side: THREE.DoubleSide });
+    const snowMat = new THREE.MeshLambertMaterial({ color: 0xc4dae9, vertexColors: true, side: THREE.DoubleSide });
     const group = new THREE.Group();
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.6, 6), trunkMat);
     trunk.position.y = 0.8;
     trunk.castShadow = true;
     group.add(trunk);
     const needles = [], snow = [];
-    for (let tier = 0; tier < 3; tier++) {
-      const ts = 1 - tier * 0.24;
-      needles.push(new THREE.ConeGeometry(1.3, 1.9, 7).scale(ts, ts, ts)
-        .rotateY(tier * .6).translate(0, 1.6 + tier * .95, 0));
-      // Follow the branch slope so snow sits on the crown, not in floating discs.
-      snow.push(new THREE.ConeGeometry(1.05, 1.55, 7).scale(ts, ts, ts)
-        .rotateY(tier * .6).translate(0, 1.6 + tier * .95 + .2 * ts, 0));
+    for (let tier = 0; tier < 5; tier++) {
+      const ts = 1 - tier*.15, y = 1.75 + tier*.61;
+      const bough = this.pineTier(tier,ts,0);
+      snow.push(bough.clone().scale(.84,.84,.84).translate(0,y+.23*ts,0));
+      needles.push(bough.translate(0,y,0));
     }
     const crown = new THREE.Mesh(ModelGeometry.merge(needles), needleMat);
     crown.castShadow = true;
@@ -578,31 +713,62 @@ generateTerrainMesh() {
     this.dressing = new THREE.Group();
     this.scene.add(this.dressing);
     const snow = this.biome === 'snow', dunes = this.biome === 'desert';
-    const scatter = (geometry, count, colors, scale) => {
-      const batch = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), count);
-      const obj = new THREE.Object3D();
-      for (let i = 0; i < count; i++) {
-        const x = this.random() * this.worldWidth, z = this.random() * this.worldHeight;
-        const size = scale * (.35 + this.random());
-        obj.position.set(x, 0, z);
-        obj.rotation.y = this.random() * Math.PI;
-        obj.scale.set(size, size * (.4 + this.random()), size);
-        obj.updateMatrix();
-        batch.setMatrixAt(i, obj.matrix);
-        batch.setColorAt(i, new THREE.Color(colors[i % colors.length]));
+    // Separate visual RNG so extra detail never changes the obstacle grid.
+    const random = Terrain.randomStream((this.seed || 0) + 0x5e1781);
+    const scatter = (geometry, count, colors, scale, grass = false) => {
+      const material = new THREE.MeshLambertMaterial({ vertexColors: grass });
+      if (grass) {
+        material.side = THREE.DoubleSide;
+        material.defines = { WIND_GRASS: 1 };
       }
+      const batch = new THREE.InstancedMesh(geometry, material, count);
+      const obj = new THREE.Object3D();
+      let cx, cz, placed = 0;
+      for (let i = 0; i < count; i++) {
+        if (i % (grass ? 9 : 4) === 0) {
+          const anchor = this.trees.length && random() < .18 ?
+            this.trees[Math.floor(random()*this.trees.length)].position : null;
+          cx = anchor ? anchor.x : random() * this.worldWidth;
+          cz = anchor ? anchor.z : random() * this.worldHeight;
+        }
+        const x = cx + (random()-.5)*4.2, z = cz + (random()-.5)*4.2;
+        if (x < 0 || x > this.worldWidth || z < 0 || z > this.worldHeight) continue;
+        const {gx,gz} = this.worldToGrid(x,z);
+        if (this.roadMask[gz*this.width+gx] || this.overlapsSite(gx,gz,{w:1,h:1})) continue;
+        if (Math.abs(x-(this.start.x+3)) < 6.4 && Math.abs(z-(this.start.z+3)) < 6.4) continue;
+        const size = scale * (.35 + random());
+        obj.position.set(x, 0, z);
+        obj.rotation.y = random() * Math.PI;
+        obj.scale.set(size, size * (.4 + random()), size);
+        // Keep starter selection rings clear of tall grass and loose rock.
+        if (this.starterSpots.some(p => (x-p.x)**2 + (z-p.z)**2 < 6.25)) continue;
+        obj.updateMatrix();
+        batch.setMatrixAt(placed, obj.matrix);
+        batch.setColorAt(placed++, new THREE.Color(colors[i % colors.length]));
+      }
+      batch.count = placed;
       batch.receiveShadow = true;
       this.dressing.add(batch);
     };
-    scatter(new THREE.DodecahedronGeometry(.32).scale(1,.5,.7), 1800,
-      snow ? [0x8998a5,0xe3f0ff] : dunes ? [0xa47749,0x8d6040] : [0x7e7655,0x4e523a], 1);
-    const blades = ModelGeometry.merge([-.45, 0, .45].map(angle =>
-      new THREE.ConeGeometry(.1,.65,3).translate(0,.325,0).rotateZ(angle)));
-    scatter(blades, dunes ? 800 : 3300,
-      snow ? [0x819597,0xc1d2dc] : dunes ? [0x9b7934,0x85592b] : [0x485c21,0x87903a,0x394c26], .9);
+    scatter(new THREE.IcosahedronGeometry(.32).scale(1,.57,.72), 1700,
+      snow ? [0x8998a5,0xe3f0ff] : dunes ? [0xaa6947,0x8d6040] : [0x8d886f,0x555948], 1.25);
+    const verts = [], tint = [];
+    for (let i=0; i<9; i++) {
+      const a = i*2.4, x = Math.cos(a), z = Math.sin(a);
+      const h = .32 + i*.041;
+      verts.push(x*.15+z*.075,0,z*.15-x*.075, x*.15-z*.075,0,z*.15+x*.075,
+        x*.39,h,z*.39);
+      tint.push(.4,.44,.37, .4,.44,.37, 1.23,1.2,1.1);
+    }
+    const blades = new THREE.BufferGeometry();
+    blades.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+    blades.setAttribute('color', new THREE.Float32BufferAttribute(tint,3));
+    blades.computeVertexNormals();
+    scatter(blades, dunes ? 1500 : snow ? 2300 : 5700,
+      snow ? [0x819597,0xc1d2dc] : dunes ? [0xb28d48,0x9e7538] : [0x618132,0xa3a44a,0x59773e], 1, true);
 
     // Windblown snow, dust, or pollen around the camera. One draw call.
-    const xyz = new Float32Array((snow ? 950 : 220) * 3);
+    const xyz = new Float32Array((snow ? 1300 : 320) * 3);
     for (let i = 0; i < xyz.length; i += 3) {
       xyz[i] = this.random()*110 - 55;
       xyz[i+1] = this.random()*30;
@@ -610,28 +776,159 @@ generateTerrainMesh() {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(xyz,3));
+    const fleck = document.createElement('canvas');
+    fleck.width = fleck.height = 16;
+    this.groundShade(fleck.getContext('2d'),8,8,8,'white','rgba(255,255,255,0)');
     this.weather = new THREE.Points(geo, new THREE.PointsMaterial({
-      color: snow ? 0xf3fdff : 0xffdc90, size: snow ? .25 : .18,
-      transparent: true, opacity: snow ? .62 : .48, depthWrite: false
+      map: new THREE.CanvasTexture(fleck),
+      color: snow ? 0xf3fdff : 0xffdc90, size: snow ? .44 : .29,
+      transparent: true, opacity: snow ? .88 : .72, depthWrite: false
     }));
     this.weather.position.set(this.start.x,0,this.start.z);
     this.dressing.add(this.weather);
+    this.initTracks();
+
+    if (snow || dunes) {
+      // Ground-hugging spindrift moves more slowly than airborne flakes.
+      // Bake one soft, ragged profile for the whole layer.
+      const plume = document.createElement('canvas');
+      plume.width = plume.height = 128;
+      const ctx = plume.getContext('2d');
+      ctx.scale(1, .48);
+      for (let i=0; i<64; i++) {
+        const x = 27 + random()*74;
+        this.groundShade(ctx,x,135 + (random()-.5)*34,12+random()*15,'rgba(255,255,255,.23)');
+      }
+      const centers = new Float32Array(18*3);
+      for (let i=0; i<centers.length; i+=3) {
+        centers[i] = random()*110-55;
+        centers[i+1] = .5 + random()*1.1;
+        centers[i+2] = random()*100-50;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(centers,3));
+      const haze = new THREE.PointsMaterial({
+        map: new THREE.CanvasTexture(plume), color: snow ? 0xf2fdff : 0xffcb85,
+        size: 46, transparent: true, opacity: snow ? .28 : .24, depthWrite: false
+      });
+      haze.defines = { FIELD_PARTICLE: 1 };
+      this.spindrift = new THREE.Points(geometry, haze);
+      this.spindrift.position.copy(this.weather.position);
+      this.dressing.add(this.spindrift);
+    }
+  }
+
+  // One bounded batch of paired tread impressions. Each segment joins two
+  // observed positions so a stationary vehicle or aircraft never paints marks.
+  initTracks() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    for (const x of [5, 59]) {
+      ctx.fillStyle = '#ffffff66';
+      ctx.fillRect(x-5, 0, 10, 64);
+      ctx.fillStyle = '#fff';
+      for (let y=0; y<64; y+=16) ctx.fillRect(x-4, y, 8, 8);
+    }
+    const material = new THREE.MeshBasicMaterial({
+      color: this.biome === 'snow' ? 0x344f66 : 0x2f2219, map: new THREE.CanvasTexture(canvas),
+      transparent: true, opacity: .38, depthWrite: false
+    });
+    const plane = new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2);
+    const capacity = 256;
+    const born = new THREE.InstancedBufferAttribute(new Float32Array(capacity),1);
+    plane.setAttribute('trackBirth', born);
+    this.tracks = new THREE.InstancedMesh(plane, material, capacity);
+    this.tracks.count = 0;
+    this.tracks.frustumCulled = false;
+    this.trackCursor = 0;
+    this.trackPos = new WeakMap();
+    this.trackTransform = new THREE.Object3D();
+    this.trackTime = {value: 0};
+    material.onBeforeCompile = shader => {
+      shader.uniforms.trackTime = this.trackTime;
+      shader.vertexShader = 'attribute float trackBirth; uniform float trackTime; varying float imprint;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          imprint = 1. - smoothstep(1., 7., trackTime - trackBirth);
+        `);
+      shader.fragmentShader = 'varying float imprint;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
+          #include <map_fragment>
+          diffuseColor.a *= imprint;
+        `);
+    };
+    // Separate from the scenery shader. No tracks are recorded in the fog.
+    this.dressing.add(this.tracks);
+  }
+
+  updateTracks(units, fog) {
+    const marks = this.tracks;
+    if (!marks) return;
+    this.trackTime.value = this.elapsed;
+    const birth = marks.geometry.attributes.trackBirth;
+    const obj = this.trackTransform;
+    for (const u of units) {
+      if (!u.isVehicle || u.isAir || !u.isAlive) continue;
+      const {x,z} = u.position;
+      if (!fog.isVisible(x,z)) {
+        this.trackPos.delete(u);
+        continue;
+      }
+      const last = this.trackPos.get(u);
+      if (!last) { this.trackPos.set(u, {x,z}); continue; }
+      const dx = x-last.x, dz = z-last.z, length = Math.hypot(dx,dz);
+      if (length < 1.25) continue;
+      if (length < 4) {
+        obj.position.set((x+last.x)/2,.045,(z+last.z)/2);
+        obj.rotation.y = Math.atan2(dx,dz);
+        obj.scale.set(u.mesh.scale.x * (u.type === 'light_tracks' || u.type === '4x4_gunner' ? 1.8 : 2.55), 1, length+.08);
+        obj.updateMatrix();
+        marks.setMatrixAt(this.trackCursor, obj.matrix);
+        birth.setX(this.trackCursor, this.elapsed);
+        this.trackCursor = (this.trackCursor+1) % birth.count;
+        marks.count = Math.min(marks.count+1,birth.count);
+        marks.instanceMatrix.needsUpdate = birth.needsUpdate = true;
+      }
+      last.x = x;
+      last.z = z;
+    }
   }
 
   updateWeather(delta, cameraTarget) {
     if (!this.weather) return;
+    this.elapsed += delta;
+    this.wind.value.set(-.009*this.elapsed, .003*this.elapsed);
+    for (let i=0; i<this.oreDeposits.length; i++) {
+      const {mesh, glint, tips, goldMaterial} = this.oreDeposits[i];
+      const beat = this.elapsed*1.65 + i*.69;
+      const flash = Math.pow(Math.sin(Math.PI*beat), 10);
+      glint.position.copy(tips[(Math.floor(beat)*7)%tips.length]);
+      glint.material.opacity = flash * mesh.scale.y;
+      goldMaterial.emissiveIntensity = .24 + flash*.15;
+    }
     const pos = this.weather.position;
     const a = this.weather.geometry.attributes.position;
-    const dx = pos.x - cameraTarget.x + delta * (this.biome === 'desert' ? 7 : 1.6);
+    const windSpeed = this.biome === 'desert' ? 7 : this.biome === 'snow' ? 5 : 1.6;
+    const wind = delta * windSpeed * (1 + .29*Math.sin(this.elapsed*1.4));
+    const dx = pos.x - cameraTarget.x;
     const dz = pos.z - cameraTarget.z;
     const fall = delta * (this.biome === 'snow' ? 4.8 : .85);
     for (let i = 0; i < a.array.length; i += 3) {
-      a.array[i] = (a.array[i] + dx + 275) % 110 - 55;
+      a.array[i] = (a.array[i] + dx + wind*(.7 + (i%7)*.1) + 275) % 110 - 55;
       a.array[i+1] = (a.array[i+1] - fall + 30) % 30;
       a.array[i+2] = (a.array[i+2] + dz + 250) % 100 - 50;
     }
     a.needsUpdate = true;
     pos.set(cameraTarget.x, 0, cameraTarget.z);
+    if (this.spindrift) {
+      const centers = this.spindrift.geometry.attributes.position;
+      for (let i=0; i<centers.array.length; i+=3) {
+        centers.array[i] = (centers.array[i] + dx + wind*(.41 + (i%5)*.09) + 275) % 110 - 55;
+        centers.array[i+2] = (centers.array[i+2] + dz + wind*.08 + 250) % 100 - 50;
+      }
+      centers.needsUpdate = true;
+      this.spindrift.position.copy(pos);
+    }
   }
 
   // Grid coordinates helper

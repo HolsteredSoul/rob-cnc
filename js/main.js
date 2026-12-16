@@ -18,7 +18,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const pathfinding = new Pathfinding(terrain);
 
   // 5. Projectiles, Ballistics & Particle FX
-  const projectileManager = new ProjectileManager(renderer.scene);
+  const projectileManager = new ProjectileManager(renderer.scene, fogOfWar);
 
   // 6. Entity Lifecycle Manager
   const entityManager = new EntityManager(renderer.scene, terrain);
@@ -148,7 +148,7 @@ window.addEventListener('DOMContentLoaded', () => {
       const teamBadgeVal = document.getElementById('team-badge-val');
       if (teamBadge && teamBadgeVal) {
         teamBadgeVal.textContent = gameContext.playerTeam.toUpperCase();
-        teamBadgeVal.style.color = gameContext.playerTeam === 'blue' ? '#00b0ff' : '#ff3333';
+        teamBadge.style.color = gameContext.playerTeam === 'blue' ? '#7bddff' : '#ff856f';
         teamBadge.style.display = 'flex';
       }
 
@@ -161,6 +161,7 @@ window.addEventListener('DOMContentLoaded', () => {
       missionManager.loadMission(missionIdx, difficulty);
       hud.refreshBuildCards();
       gameContext.missionActive = true;
+      fieldHUD.executeOpening();
       gameContext.updateOrientation();
       renderer.onResize();
       renderer.setPlayCapture(true);
@@ -262,6 +263,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       // 4. Units & Buildings Simulation
       entityManager.update(delta, gameContext);
+      terrain.updateTracks(entityManager.units, fogOfWar);
 
       // 5. Projectiles & Explosions
       projectileManager.update(delta, entityManager);

@@ -65,6 +65,33 @@ function run() {
 
   const results = [];
 
+  {
+    const fog = new g.FogOfWar(new g.THREE.Scene());
+    const pm = new g.ProjectileManager(new g.THREE.Scene(), fog);
+    const p = new g.THREE.Vector3(45, 0, 45);
+    pm.explodeAt(p, true);
+    assert(!pm.particles.length, 'impact visible under shroud');
+    fog.revealCircle(p.x, p.z, 10);
+    pm.explodeAt(p, true);
+    pm.update(.05);
+    const wave = pm.particles.find(pt => pt.type === 'wave');
+    assert(wave?.mesh.visible, 'visible impact missing shockwave');
+    const size = wave.mesh.scale.x;
+    fog.clearAll();
+    pm.update(.05);
+    assert(wave.mesh.scale.x > size && pm.particles.every(pt => !pt.mesh.visible), 'fog leaked transient effects');
+    fog.revealCircle(p.x, p.z, 10);
+    for (let i = 0; i < 40; i++) pm.explodeAt(p, true);
+    assert(pm.particles.length <= pm.particleLimit, 'battle exceeded particle budget');
+    let disposed = 0;
+    pm.cloudTexture.addEventListener('dispose', () => disposed++);
+    pm.update(6);
+    assert(!pm.particles.length && !disposed, 'particle expiry leaked or disposed shared texture');
+    pm.dispose();
+    assert(disposed === 1, 'manager did not release cloud texture');
+    results.push('PASS battlefield effects visibility, expansion, particle budget and expiry');
+  }
+
   // --- Construction timer actually marks buildings as under construction ---
   {
     const ctx = makeCtx(g);
@@ -854,6 +881,8 @@ function run() {
     const air = em.spawnUnit('helicopter', 'player', 44, 48);
     assert(air.speed === air.spec.speed && air.hp === air.spec.hp, 'ground bonus applied to aircraft');
     const layout = field.sites.map(s => [s.type,s.x,s.z]).join('|');
+    const preview = g.FieldOperations.layout(g.MISSIONS[1], ctx.mapSeed);
+    assert(preview.map(s => [s.type,s.x,s.z]).join('|') === layout, 'lobby outposts differ from deployed map');
     const grid = ctx.terrain.grid.join('');
     for (const site of field.sites) {
       assert(!ctx.terrain.isBlocked(site.x,site.z), 'outpost blocked by procedural scenery');
@@ -887,8 +916,13 @@ function run() {
     const balance = ctx.economy.credits.player;
     field.update(2);
     assert(depot.contested && !depot.progress && balance === ctx.economy.credits.player, 'contested benefit active');
+    assert(depot.arc.visible && depot.arc.geometry.drawRange.count === depot.arc.geometry.index.count,
+      'contested site should pulse around the full ring');
     squad.forEach(u => u.position.set(shop.x,0,shop.z));
-    field.update(6);
+    field.update(1);
+    assert(shop.arc.visible && shop.arc.geometry.drawRange.count === shop.arc.geometry.index.count * shop.progress,
+      'outpost arc drifted from capture progress');
+    field.update(5);
     assert(depot.owner === null && shop.owner === 'player', 'neutralization and capture stages conflated');
     squad[0].takeDamage(50);
     const damaged = squad[0].hp;
@@ -922,7 +956,11 @@ function run() {
     assert(!field.useSupport('drop') && field.useSupport('scan') && field.points === 0, 'scan price or airlift gate');
     ctx.fogOfWar.update([],[],false,field);
     assert(ctx.fogOfWar.isVisible(135,125), 'scan failed to reveal remote terrain');
-    field.update(14);
+    const sweep = field.scan.sweep;
+    field.update(.5);
+    assert(sweep.rotation.y !== 0, 'recon sweep did not rotate');
+    field.update(13.5);
+    assert(!sweep.parent && sweep.userData.__resourcesDisposed, 'expired scan leaked a sweep');
     ctx.fogOfWar.update([],[],false,field);
     assert(!ctx.fogOfWar.isVisible(135,125) && ctx.fogOfWar.isExplored(135,125), 'scan did not expire to explored');
     const count = em.getPlayerUnits().length;
@@ -946,6 +984,73 @@ function run() {
     ctx.missionManager.loadMission(1,'easy');
     assert(ringDisposals === 1 && !em.field.scan && em.field.points === 30, 'retry retained scan');
     results.push('PASS recon expiry, airlift timing, landing denial, pause and reset');
+  }
+  {
+    const renderer = { pointerLocked: true, getPointerClient: () => ({ x: 89, y: 10 }) };
+    const input = new g.InputManager({ renderer, missionActive: true });
+    const card = g.document.createElement('div');
+    card.classList.add('build-card');
+    const icon = card.appendChild(g.document.createElement('span'));
+    let shifted = false;
+    card.click = () => { throw new Error('shift modifier dropped during virtual click'); };
+    card.dispatchEvent = e => { shifted = e.type === 'click' && e.shiftKey; };
+    const hitTest = g.document.elementFromPoint;
+    g.document.elementFromPoint = (x, y) => x === 89 && y === 10 ? icon : null;
+    input.onMouseDown({button: 0, clientX: 512, clientY: 320, shiftKey: true});
+    assert(shifted && !input.isLeftMouseDown, 'locked Shift-click failed on nested card icon');
+    g.document.elementFromPoint = hitTest;
+    results.push('PASS pointer-locked Shift-click reaches nested build card');
+  }
+  {
+    const ctx = makeCtx(g);
+    ctx.missionManager.loadMission(0, 'easy');
+    const em = ctx.entityManager, field = em.field;
+    const input = new g.InputManager(ctx);
+    const [a, b, c, d] = em.getPlayerUnits();
+    const air = em.spawnUnit('helicopter', 'player', 40, 40);
+    const enemy = em.getEnemyUnits()[0];
+    const miner = em.spawnUnit('harvester', 'player', 50, 40);
+    ctx.missionActive = true;
+    assert(!field.useSupport('drones') && field.points === 30, 'underfunded drone launch');
+    field.points = 100;
+    ctx.paused = true;
+    assert(!field.useSupport('drones'), 'drone launch bypassed pause');
+    ctx.paused = false;
+    for (const u of [a, b, c, d, air, enemy, miner]) u.takeDamage(u.maxHp * .9);
+    d.hp = d.maxHp * .8;
+    for (const unit of [a, b, c, d, air]) em.toggleSelectUnit(unit);
+    input.onKeyDown({ key: 'v', ctrlKey: true });
+    assert(!field.drones, 'paste triggered drones');
+    input.onKeyDown({ key: 'v' });
+    const flight = field.drones.flight;
+    assert(flight.length === 3 && field.points === 55 && !field.useSupport('drones') && field.stats.support === 1,
+      'hotkey, price or duplicate call protection failed');
+    em.clearSelection();
+    const startHp = a.hp;
+    a.position.x += 4;
+    field.update(.5);
+    assert(a.hp === startHp && flight.some(u => u.target === a && u.craft.position.x === a.position.x),
+      'drone did not follow a moving patient, or healed too soon');
+    field.update(.5);
+    assert([a,b,c].every(u => Math.abs(u.hp / u.maxHp - .16) < 1e-8) && d.hp === d.maxHp * .8,
+      'med drones did not prioritize the three most damaged units');
+    c.takeDamage(c.maxHp);
+    field.update(1);
+    assert(!c.hp && d.hp > d.maxHp * .8, 'lost escort must retarget without reviving casualties');
+    let disposed = 0;
+    flight[0].beam.material.addEventListener('dispose', () => disposed++);
+    field.update(9);
+    assert(disposed === 1 && !field.drones && Math.abs(a.hp / a.maxHp - .70) < 1e-8 && d.hp === d.maxHp,
+      'drone expiry, heal cap, duration or cleanup failed');
+    assert([air, enemy, miner].every(u => Math.abs(u.hp / u.maxHp - .1) < 1e-8),
+      'drone healed aircraft, enemy or ground unit outside selected squad');
+    assert(field.useSupport('drones'), 'no-selection triage unavailable');
+    field.update(1);
+    assert(miner.hp > miner.maxHp * .1, 'army-wide triage skipped damaged harvester');
+    field.drones.flight[0].beam.material.addEventListener('dispose', () => disposed++);
+    ctx.missionManager.loadMission(0, 'easy');
+    assert(!em.field.drones && disposed === 2, 'retry leaked live drones');
+    results.push('PASS med drones hotkey, triage, tracking, duration, eligibility and cleanup');
   }
   {
     const ctx = makeCtx(g);

@@ -311,33 +311,14 @@ class Unit {
   }
 
   createMesh(type, faction) {
-    switch (type) {
-      case 'machine_gunner': return UnitModels.createMachineGunner(faction);
-      case 'grenadier': return UnitModels.createGrenadier(faction);
-      case 'rocket_launcher': return UnitModels.createRocketLauncher(faction);
-      case 'light_tracks': return UnitModels.createLightTracks(faction);
-      case '4x4_gunner': return UnitModels.create4x4Gunner(faction);
-      case 'battle_tank': return UnitModels.createBattleTank(faction);
-      case 'harvester': return UnitModels.createOreHarvester(faction);
-      case 'engineer': return UnitModels.createEngineer(faction);
-      case 'laser_colossus': return UnitModels.createLaserColossus(faction);
-      case 'helicopter': return UnitModels.createHelicopter(faction);
-      case 'harrier_jet': return UnitModels.createHarrierJet(faction);
-      default: return UnitModels.createMachineGunner(faction);
-    }
+    return UnitModels.create(type, faction);
   }
 
   createSelectionRing() {
-    const radius = this.isVehicle ? (this.type === 'battle_tank' ? 2.2 : 1.8) : 1.0;
-    const ringGeo = new THREE.RingGeometry(radius * 0.85, radius, 24);
-    ringGeo.rotateX(-Math.PI / 2);
-    ringGeo.translate(0, 0.05, 0);
-
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: this.faction === 'player' ? 0x00ff66 : 0xff3333,
-      side: THREE.DoubleSide
-    });
-    return new THREE.Mesh(ringGeo, ringMat);
+    const radius = this.type === 'laser_colossus' ? 2.9 : this.type === 'battle_tank' || this.type === 'harvester' ? 2.17 : this.isVehicle ? 1.8 : .93;
+    const ring = ModelGeometry.selectionBrackets(radius, this.faction === 'player');
+    if (this.isAir) ring.position.y = -.84;
+    return ring;
   }
 
   setSelected(selected) {
@@ -349,33 +330,15 @@ class Unit {
   }
 
   createHealthBar() {
-    const width = this.isVehicle ? 2.4 : 1.5;
-    const height = 0.18;
-    const group = new THREE.Group();
-    const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    const fill = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x33ff33, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    fill.position.z = 0.02;
-    bg.renderOrder = 20;
-    fill.renderOrder = 21;
-    group.add(bg, fill);
-    group.userData.fill = fill;
-    group.userData.width = width;
-    group.visible = false;
-    return group;
+    return ModelGeometry.createGauge(this.isVehicle ? 2.42 : 1.35, .105);
   }
 
   healthBarHeight() {
-    if (this.type === 'harrier_jet') return 3.2;
-    if (this.isAir) return 2.4;
-    if (this.type === 'laser_colossus' || this.type === 'battle_tank') return 4.0;
-    if (this.isVehicle) return 3.2;
-    return 2.35;
+    if (this.type === 'laser_colossus') return 4.52;
+    if (this.isAir) return 3.67;
+    if (this.type === 'battle_tank' || this.type === 'harvester') return 3.28;
+    if (this.isVehicle) return 2.79;
+    return this.type === 'engineer' ? 2.17 : 1.98;
   }
 
   updateHealthBar(gameContext) {
@@ -386,42 +349,12 @@ class Unit {
     bar.visible = show && (this.mesh ? this.mesh.visible !== false : true);
     if (!bar.visible) return;
 
-    const yOff = (this.cargoBar && this.cargoBar.visible) ? 0.32 : 0;
-    bar.position.set(this.position.x, this.position.y + this.healthBarHeight() + yOff, this.position.z);
-    const cam = gameContext && gameContext.renderer && gameContext.renderer.camera;
-    if (cam) {
-      bar.lookAt(cam.position);
-    }
-
-    const fill = bar.userData.fill;
-    const width = bar.userData.width;
-    fill.scale.x = Math.max(0.02, ratio);
-    fill.position.x = -((1 - fill.scale.x) * width) / 2;
-    if (ratio < 0.3) fill.material.color.setHex(0xff3333);
-    else if (ratio < 0.6) fill.material.color.setHex(0xffaa00);
-    else fill.material.color.setHex(0x33ff33);
+    const extra = this.cargoBar && this.cargoBar.visible ? .255 : 0;
+    ModelGeometry.updateGauge(bar, this.position, this.healthBarHeight() + extra, gameContext?.renderer?.camera, ratio);
   }
 
   createCargoBar() {
-    const width = 2.5;
-    const height = 0.16;
-    const group = new THREE.Group();
-    const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x1a1408, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    const fill = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0xffcc00, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    fill.position.z = 0.02;
-    bg.renderOrder = 22;
-    fill.renderOrder = 23;
-    group.add(bg, fill);
-    group.userData.fill = fill;
-    group.userData.width = width;
-    group.visible = false;
-    return group;
+    return ModelGeometry.createGauge(2.42, .094);
   }
 
   cargoFillRatio() {
@@ -446,17 +379,9 @@ class Unit {
     bar.visible = show && (this.mesh ? this.mesh.visible !== false : true);
     if (!bar.visible) return;
 
-    bar.position.set(this.position.x, this.position.y + this.healthBarHeight(), this.position.z);
-    const cam = gameContext && gameContext.renderer && gameContext.renderer.camera;
-    if (cam) bar.lookAt(cam.position);
-
     const ratio = this.cargoFillRatio();
-    const fill = bar.userData.fill;
-    const width = bar.userData.width;
-    fill.scale.x = Math.max(0.02, ratio);
-    fill.position.x = -((1 - fill.scale.x) * width) / 2;
-    if (this.harvesterState === 'RETURNING' || ratio >= 0.999) fill.material.color.setHex(0xffaa00);
-    else fill.material.color.setHex(0xffcc00);
+    const color = this.harvesterState === 'RETURNING' || ratio >= .999 ? 0xffa53a : 0xffd56d;
+    ModelGeometry.updateGauge(bar, this.position, this.healthBarHeight(), gameContext?.renderer?.camera, ratio, color);
   }
 
   arrivalRadius() {
@@ -629,9 +554,43 @@ class Unit {
 
   updateAnimations(delta) {
     const ud = this.mesh.userData;
+    const moving = this.waypoints.length > 0 && this.isAlive;
+    ud.time = (ud.time || this.id * 1.64) + delta;
+    const t = ud.time;
+    ud.animPhase = (ud.animPhase || 0) + (moving ? delta * this.speed * 2.13 : 0);
+    ud.drive = THREE.MathUtils.lerp(ud.drive || 0, moving ? 1 : 0, 1 - Math.exp(-14*delta));
+    const kick = Math.max(0, 1 - (this.attackCooldown - this.cooldownTimer) * 5);
+    const step = Math.sin(ud.animPhase) * ud.drive;
+    if (ud.upper) {
+      ud.leftLeg.rotation.x = step * .68;
+      ud.rightLeg.rotation.x = -step * .68;
+      ud.upper.rotation.y = step * .155;
+      ud.upper.rotation.x = ud.drive * .085 - kick * .1;
+      ud.upper.position.y = .019 * Math.sin(t * 3) - .04 * kick;
+    }
+    if (ud.body) {
+      ud.body.rotation.x = .022 * step - .055 * kick;
+      ud.body.rotation.z = .026 * Math.sin(ud.animPhase * .63) * ud.drive;
+      if (ud.belt) {
+        const pitch = ud.belt.userData.pitch;
+        ud.belt.position.z = (ud.animPhase / 3.1) % pitch - pitch * .5;
+      }
+    }
+    if (ud.crystals) {
+      ud.crystals[2].rotation.y += delta * 2;
+      ud.crystals[2].material.emissiveIntensity = .8 + .25 * Math.sin(t * 4) + .6 * kick;
+    }
     // Helicopter spinning rotors
     if (ud.mainRotor) {
       ud.mainRotor.rotation.y += 28 * delta;
+      this.mesh.position.y = this.position.y + .26 * Math.sin(t * 2.4);
+      this.mesh.rotation.order = 'YXZ';
+      this.mesh.rotation.x = .16 * ud.drive + .029 * Math.sin(t * 2.1);
+      this.mesh.rotation.z = .045 * Math.cos(t * 2.5);
+    }
+    if (ud.exhaust) {
+      ud.exhaust.scale.z = 1.08 + .18 * Math.sin(t*24);
+      this.mesh.rotation.z = this.released ? -.32 : .115;
     }
     if (ud.tailRotor) {
       ud.tailRotor.rotation.x += 34 * delta;
@@ -642,21 +601,7 @@ class Unit {
       ud.drill.rotation.x += 18 * delta;
     }
 
-    const moving = this.waypoints && this.waypoints.length > 0 && this.isAlive;
-    if (ud.animPhase === undefined) ud.animPhase = 0;
-    if (moving) ud.animPhase += delta * Math.max(4, this.speed * 2.4);
-    else ud.animPhase += (0 - ud.animPhase) * Math.min(1, delta * 8);
-
-    const swing = moving ? Math.sin(ud.animPhase) * 0.55 : 0;
-    if (ud.leftLeg) ud.leftLeg.rotation.x = swing;
-    if (ud.rightLeg) ud.rightLeg.rotation.x = -swing;
-
-    if (ud.wheels && ud.wheels.length) {
-      const spin = moving ? this.speed * delta * 3.2 : 0;
-      for (let i = 0; i < ud.wheels.length; i++) {
-        ud.wheels[i].rotation.x += spin;
-      }
-    }
+    if (moving && ud.wheels) UnitModels.rollWheels(ud.wheels, ud.animPhase / (2.13 * this.mesh.scale.x));
 
     this.applyWalkBob();
   }
@@ -664,9 +609,12 @@ class Unit {
   applyWalkBob() {
     const ud = this.mesh && this.mesh.userData;
     if (!ud || !ud.leftLeg || this.isAir) return;
-    const moving = this.waypoints && this.waypoints.length > 0;
-    const bob = moving ? Math.abs(Math.sin((ud.animPhase || 0) * 2)) * 0.07 : 0;
-    this.mesh.position.y = this.position.y + bob;
+    this.mesh.position.y = this.position.y + Math.abs(Math.cos(ud.animPhase || 0)) * .06 * (ud.drive || 0);
+  }
+
+  faceAngle(angle, delta, speed) {
+    const difference = angle - this.mesh.rotation.y;
+    this.mesh.rotation.y += Math.atan2(Math.sin(difference), Math.cos(difference)) * (1 - Math.exp(-speed * delta));
   }
 
   steerAroundUnits(dirX, dirZ, entityManager) {
@@ -750,7 +698,7 @@ class Unit {
 
     // Smooth rotation towards travel direction
     const targetAngle = Math.atan2(dir.x, dir.z);
-    this.mesh.rotation.y = THREE.MathUtils.lerp(this.mesh.rotation.y, targetAngle, 12 * delta);
+    this.faceAngle(targetAngle, delta, 12);
 
     // Move forward
     const moveStep = Math.min(dist, this.speed * delta * stepScale);
@@ -791,7 +739,7 @@ class Unit {
     if (this.mesh.userData.turret) {
       this.mesh.userData.turret.rotation.y = angle - this.mesh.rotation.y;
     } else if (delta > 0) {
-      this.mesh.rotation.y = THREE.MathUtils.lerp(this.mesh.rotation.y, angle, 14 * delta);
+      this.faceAngle(angle, delta, 14);
     } else {
       this.mesh.rotation.y = angle;
     }

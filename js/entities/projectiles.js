@@ -3,10 +3,12 @@
 // ==========================================================================
 
 class ProjectileManager {
-  constructor(scene) {
+  constructor(scene, fogOfWar = null) {
     this.scene = scene;
+    this.fogOfWar = fogOfWar;
     this.projectiles = [];
     this.particles = [];
+    this.particleLimit = 220;
 
     // Shared geometries and materials for max performance
     this.tracerMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
@@ -27,9 +29,11 @@ class ProjectileManager {
 
     this.sparkGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
     this.sparkMat = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
-    this.impactRingGeo = new THREE.RingGeometry(0.62, 1, 16);
+    this.impactRingGeo = new THREE.RingGeometry(.85, 1, 48);
     this.impactRingGeo.rotateX(-Math.PI / 2);
+    this.scorchGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
     this.fxTexture = this.createFxTexture();
+    this.cloudTexture = this.createCloudTexture();
     this.laserBeams = [];
     this.laserCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.laserAuraMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.65 });
@@ -46,6 +50,30 @@ class ProjectileManager {
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, 64, 64);
     return new THREE.CanvasTexture(canvas);
+  }
+
+  // Build a single irregular, feathered silhouette. Each plume rotates a
+  // different copy, and the same texture makes the ground scars less uniform.
+  createCloudTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+    for (let i = 0; i < 15; i++) {
+      const angle = 2.4 * i, dist = 6 * Math.sqrt(i);
+      const x = 48 + Math.cos(angle) * dist, y = 48 + Math.sin(angle) * dist;
+      const radius = 19 + 5 * Math.sin(i * 5);
+      const puff = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      puff.addColorStop(0, 'rgba(255,255,255,.9)');
+      puff.addColorStop(.55, 'rgba(224,220,209,.43)');
+      puff.addColorStop(1, 'rgba(160,162,161,0)');
+      ctx.fillStyle = puff;
+      ctx.fillRect(x-radius, y-radius, radius*2, radius*2);
+    }
+    return new THREE.CanvasTexture(canvas);
+  }
+
+  visibleAt(pos) {
+    return !this.fogOfWar || this.fogOfWar.isVisible(pos.x, pos.z);
   }
 
   removeProjectile(projectile) {
@@ -95,16 +123,18 @@ class ProjectileManager {
   // reloads deliberately use clear() so these cached GPU assets can be reused.
   dispose() {
     this.clear();
-    [this.tracerGeo, this.rocketGeo, this.grenadeGeo, this.bombGeo, this.sparkGeo, this.impactRingGeo]
+    [this.tracerGeo, this.rocketGeo, this.grenadeGeo, this.bombGeo, this.sparkGeo, this.impactRingGeo, this.scorchGeo]
       .forEach((geometry) => geometry.dispose());
     [this.tracerMat, this.shellMat, this.rocketMat, this.grenadeMat, this.bombMat,
       this.sparkMat, this.laserCoreMat, this.laserAuraMat].forEach((material) => material.dispose());
     if (this.fxTexture) this.fxTexture.dispose();
+    this.cloudTexture.dispose();
   }
 
   // Fire bullet / machine gun tracer
   spawnBullet(fromPos, toPos, targetEntity, damage, shooter) {
     const mesh = new THREE.Mesh(this.tracerGeo, this.tracerMat);
+    mesh.visible = this.visibleAt(fromPos);
     mesh.position.copy(fromPos);
     mesh.lookAt(toPos);
     this.scene.add(mesh);
@@ -127,6 +157,7 @@ class ProjectileManager {
   // Fire arcing grenade
   spawnGrenade(fromPos, toPos, targetEntity, damage, shooter, splashRadius = 3.5) {
     const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
+    mesh.visible = this.visibleAt(fromPos);
     mesh.position.copy(fromPos);
     this.scene.add(mesh);
 
@@ -149,6 +180,7 @@ class ProjectileManager {
   // Fire homing or straight rocket
   spawnRocket(fromPos, toPos, targetEntity, damage, shooter, splashRadius = 2.0) {
     const mesh = new THREE.Mesh(this.rocketGeo, this.rocketMat);
+    mesh.visible = this.visibleAt(fromPos);
     mesh.position.copy(fromPos);
     mesh.lookAt(toPos);
     this.scene.add(mesh);
@@ -172,6 +204,7 @@ class ProjectileManager {
   // Tank heavy shell
   spawnTankShell(fromPos, toPos, targetEntity, damage, shooter) {
     const mesh = new THREE.Mesh(this.tracerGeo, this.shellMat);
+    mesh.visible = this.visibleAt(fromPos);
     mesh.scale.set(2, 2, 2.5);
     mesh.position.copy(fromPos);
     mesh.lookAt(toPos);
@@ -196,6 +229,7 @@ class ProjectileManager {
   // Aerial bomb dropped by Harrier
   spawnAerialBomb(dropPos, damage, shooter) {
     const mesh = new THREE.Mesh(this.bombGeo, this.bombMat);
+    mesh.visible = this.visibleAt(dropPos);
     mesh.position.copy(dropPos);
     mesh.rotation.x = Math.PI / 2; // Point down
     this.scene.add(mesh);
@@ -232,6 +266,7 @@ class ProjectileManager {
     laserGroup.add(coreMesh, auraMesh);
     laserGroup.position.copy(midPoint);
     laserGroup.lookAt(toPos);
+    laserGroup.visible = this.visibleAt(fromPos) && this.visibleAt(toPos);
     this.scene.add(laserGroup);
 
     // Deal immediate damage
@@ -242,6 +277,8 @@ class ProjectileManager {
 
     this.laserBeams.push({
       mesh: laserGroup,
+      origin: fromPos.clone(),
+      end: toPos.clone(),
       duration: 0.35,
       maxDuration: 0.35,
       targetEntity: targetEntity
@@ -253,6 +290,7 @@ class ProjectileManager {
     // 0. Update Laser Beams
     for (let i = this.laserBeams.length - 1; i >= 0; i--) {
       const lb = this.laserBeams[i];
+      lb.mesh.visible = this.visibleAt(lb.origin) && this.visibleAt(lb.end);
       lb.duration -= delta;
       const progress = lb.duration / lb.maxDuration;
       lb.mesh.scale.set(progress, progress, 1);
@@ -269,6 +307,7 @@ class ProjectileManager {
       if (p.type === 'bomb') {
         p.pos.y -= p.fallSpeed * delta;
         p.mesh.position.copy(p.pos);
+        p.mesh.visible = this.visibleAt(p.pos);
 
         if (p.pos.y <= 0.2) {
           // Detonate bomb
@@ -314,10 +353,12 @@ class ProjectileManager {
           p.mesh.position.copy(p.pos);
 
           // Rocket smoke trail
-          if (p.type === 'rocket' && Math.random() > 0.4) {
-            this.spawnSmokeParticle(p.pos.clone());
+          if (p.type === 'rocket' && p.progress >= (p.nextTrail || 0)) {
+            this.spawnSmokeParticle(p.pos, .67);
+            p.nextTrail = p.progress + 1.15 / Math.max(1, p.totalDist);
           }
         }
+        p.mesh.visible = this.visibleAt(p.mesh.position);
       }
     }
 
@@ -333,23 +374,30 @@ class ProjectileManager {
         pt.pos.addScaledVector(pt.velocity, delta);
         if (pt.gravity) pt.velocity.y -= 18 * delta;
         pt.mesh.position.copy(pt.pos);
+        pt.mesh.visible = this.visibleAt(pt.pos);
 
         const progress = 1 - (pt.life / pt.maxLife);
         if (pt.type === 'fire') {
-          const scale = pt.baseScale * (1 + progress * 2.0);
+          const scale = pt.baseScale * (1 + Math.sqrt(progress) * 2.6);
           pt.mesh.scale.set(scale, scale, scale);
-          pt.mesh.material.opacity = Math.max(0, 1 - progress);
+          pt.mesh.material.color.setRGB(1, 1 - .81 * progress, .75 * (1 - progress) ** 4);
+          pt.mesh.material.opacity = (1 - progress) ** 1.6;
         } else if (pt.type === 'smoke') {
-          const scale = pt.baseScale * (1 + progress * 3.5);
-          pt.mesh.scale.set(scale, scale, scale);
-          pt.mesh.material.opacity = Math.max(0, 0.6 * (1 - progress));
+          const scale = pt.baseScale * (1 + Math.sqrt(progress) * 2.7);
+          pt.mesh.scale.set(scale, scale * (1 + .3 * progress), 1);
+          pt.mesh.material.rotation += pt.spin * delta;
+          pt.mesh.material.opacity = .62 * (1 - progress);
+        } else if (pt.type === 'wave') {
+          pt.mesh.scale.setScalar(pt.baseScale * (.15 + .85 * Math.sqrt(progress)));
+          pt.mesh.material.opacity = .7 * (1 - progress) ** 2;
         } else if (pt.type === 'mark') {
           const scale = pt.baseScale * (1 + progress * 0.35);
           pt.mesh.scale.set(scale, scale, scale);
           pt.mesh.material.opacity = Math.max(0, pt.baseOpacity * (1 - progress));
         } else if (pt.type === 'debris') {
-          pt.mesh.rotation.x += 5 * delta;
-          pt.mesh.rotation.y += 5 * delta;
+          pt.mesh.rotation.set(-Math.atan2(pt.velocity.y, Math.hypot(pt.velocity.x, pt.velocity.z)),
+            Math.atan2(pt.velocity.x, pt.velocity.z), 0, 'YXZ');
+          pt.mesh.scale.z = (1 - progress) * 4;
         }
       }
     }
@@ -398,21 +446,36 @@ class ProjectileManager {
 
   // Create a compact fire, spark, and smoke impact effect.
   explodeAt(pos, isLarge = false, scaleMul = 1.0) {
-    const count = isLarge ? 12 : 6;
+    if (!this.visibleAt(pos) || this.particles.length + 2 > this.particleLimit) return;
+    const count = Math.min(isLarge ? 10 : 5, this.particleLimit - this.particles.length - 2);
+    if (pos.y < 3) {
+      const wave = new THREE.Mesh(this.impactRingGeo, new THREE.MeshBasicMaterial({
+        color: 0xffdaa2, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+      }));
+      wave.position.set(pos.x, .16, pos.z);
+      this.scene.add(wave);
+      this.particles.push({
+        type: 'wave', mesh: wave, pos: wave.position.clone(), velocity: new THREE.Vector3(),
+        life: .44, maxLife: .44, baseScale: 2.7 * scaleMul, ownedMaterial: true
+      });
+    }
 
     // Billboard fire gives a clear impact read with one shared canvas texture.
-    const fireMesh = this.createFxSprite(0xff8a24, 0.95, 1.2 * scaleMul);
+    const fireMesh = this.createFxSprite(0xfff5c2, .95, 1.6 * scaleMul);
+    fireMesh.material.blending = THREE.AdditiveBlending;
+    fireMesh.renderOrder = 1;
     fireMesh.position.copy(pos);
+    fireMesh.position.y = Math.max(pos.y, .4);
     this.scene.add(fireMesh);
 
     this.particles.push({
       type: 'fire',
       mesh: fireMesh,
-      pos: pos.clone(),
-      velocity: new THREE.Vector3(0, 1.5, 0),
-      life: 0.35,
-      maxLife: 0.35,
-      baseScale: 1.2 * scaleMul,
+      pos: fireMesh.position.clone(),
+      velocity: new THREE.Vector3(0, 2.8, 0),
+      life: .45,
+      maxLife: .45,
+      baseScale: 1.6 * scaleMul,
       ownedMaterial: true
     });
 
@@ -424,7 +487,7 @@ class ProjectileManager {
 
       const vel = new THREE.Vector3(
         (Math.random() - 0.5) * 16 * scaleMul,
-        (4 + Math.random() * 12) * scaleMul,
+        (3 + Math.random() * 5) * scaleMul,
         (Math.random() - 0.5) * 16 * scaleMul
       );
 
@@ -449,26 +512,27 @@ class ProjectileManager {
   }
 
   spawnSmokeParticle(pos, scaleMul = 1.0) {
-    const mesh = this.createFxSprite(0x4d5357, 0.58, 0.8 * scaleMul);
+    if (!this.visibleAt(pos) || this.particles.length >= this.particleLimit) return;
+    const mesh = this.createFxSprite(0x646462, .58, scaleMul, this.cloudTexture);
+    mesh.material.rotation = Math.random() * Math.PI * 2;
     mesh.position.copy(pos);
     this.scene.add(mesh);
-
+    const duration = .8 + Math.random() * .7;
     this.particles.push({
       type: 'smoke',
       mesh: mesh,
       pos: pos.clone(),
-      velocity: new THREE.Vector3((Math.random() - 0.5) * 2, 2.5 + Math.random() * 2, (Math.random() - 0.5) * 2),
-      gravity: false,
-      life: 0.7 + Math.random() * 0.5,
-      maxLife: 1.2,
-      baseScale: 0.8 * scaleMul,
+      velocity: new THREE.Vector3(.25 + Math.random() * 2, 1.8 + Math.random() * 1.9, Math.random() - .5),
+      spin: Math.random() * 1.8 - .9,
+      life: duration, maxLife: duration,
+      baseScale: scaleMul,
       ownedMaterial: true
     });
   }
 
-  createFxSprite(color, opacity, scale) {
+  createFxSprite(color, opacity, scale, map = this.fxTexture) {
     const material = new THREE.SpriteMaterial({
-      map: this.fxTexture,
+      map,
       color: color,
       transparent: true,
       opacity: opacity,
@@ -480,21 +544,24 @@ class ProjectileManager {
   }
 
   spawnImpactMark(pos, color, size, opacity) {
-    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
-    const mesh = new THREE.Mesh(this.impactRingGeo, material);
+    if (pos.y > 4 || !this.visibleAt(pos) || this.particles.length >= this.particleLimit) return;
+    const material = new THREE.MeshBasicMaterial({ color, map: this.cloudTexture, transparent: true, opacity, depthWrite: false });
+    const mesh = new THREE.Mesh(this.scorchGeo, material);
+    mesh.rotation.y = Math.random() * Math.PI * 2;
     mesh.position.set(pos.x, 0.025, pos.z);
     this.scene.add(mesh);
+    const duration = size >= 1 ? 5 : .8;
     this.particles.push({
       type: 'mark', mesh, pos: mesh.position.clone(), velocity: new THREE.Vector3(),
-      life: 1.15, maxLife: 1.15, baseScale: size, baseOpacity: opacity,
+      life: duration, maxLife: duration, baseScale: size, baseOpacity: opacity,
       ownedMaterial: true
     });
   }
 
   spawnSparks(pos, count = 3) {
-    for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffff66 });
-      const mesh = new THREE.Mesh(this.sparkGeo, mat);
+    if (!this.visibleAt(pos)) return;
+    for (let i = 0; i < count && this.particles.length < this.particleLimit; i++) {
+      const mesh = new THREE.Mesh(this.sparkGeo, this.sparkMat);
       mesh.scale.set(0.6, 0.6, 0.6);
       mesh.position.copy(pos);
       this.scene.add(mesh);

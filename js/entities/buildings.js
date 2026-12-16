@@ -258,23 +258,32 @@ class Building {
   }
 
   createMesh(type, faction) {
-    if (typeof BuildingModels !== 'undefined' && BuildingModels.create) {
-      return BuildingModels.create(type, faction);
+    const model = BuildingModels.create(type, faction);
+    const ud = model.userData;
+    if (ud.stacks || ud.coils) {
+      // Each sprite belongs to the building so visibility follows fog and
+      // mission resets/captures release the shared texture automatically.
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createRadialGradient(32,32,0,32,32,32);
+      gradient.addColorStop(0,'#fff');
+      gradient.addColorStop(.39,'rgba(255,255,255,.64)');
+      gradient.addColorStop(1,'rgba(255,255,255,0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0,0,64,64);
+      const map = new THREE.CanvasTexture(canvas);
+      ud.plume = [];
+      for (let i = 0; i < 8; i++) {
+        const puff = new THREE.Sprite(new THREE.SpriteMaterial({
+          map, color:ud.stacks ? 0xb0a590 : 0xe8f8ff, transparent:true, depthWrite:false
+        }));
+        puff.visible = false;
+        model.add(puff);
+        ud.plume.push(puff);
+      }
     }
-    switch (type) {
-      case 'command_center': return BuildingModels.createCommandCenter(faction);
-      case 'power_plant': return BuildingModels.createPowerPlant(faction);
-      case 'energy_storage': return BuildingModels.createEnergyStorage(faction);
-      case 'ore_refinery': return BuildingModels.createOreRefinery(faction);
-      case 'barracks': return BuildingModels.createBarracks(faction);
-      case 'war_factory': return BuildingModels.createWarFactory(faction);
-      case 'radar_facility': return BuildingModels.createRadarFacility(faction);
-      case 'turret_gun': return BuildingModels.createGunTurret(faction);
-      case 'turret_rocket': return BuildingModels.createRocketTurret(faction);
-      case 'turret_laser': return BuildingModels.createLaserTurret(faction);
-      case 'wall': return BuildingModels.createWallSegment(faction);
-      default: return BuildingModels.createCommandCenter(faction);
-    }
+    return model;
   }
 
   // Combat Engineer Capture Method: flips ownership to capturing faction
@@ -381,43 +390,19 @@ class Building {
   }
 
   createSelectionRing() {
-    const sizeX = this.footprint.w * this.tileSize + 0.55;
-    const sizeZ = this.footprint.h * this.tileSize + 0.55;
-    const plane = new THREE.PlaneGeometry(sizeX, sizeZ);
-    plane.rotateX(-Math.PI / 2);
-    const edges = new THREE.EdgesGeometry(plane);
-    const mat = new THREE.LineBasicMaterial({
-      color: this.faction === 'player' ? 0x33ff66 : 0xff3333
-    });
-    const line = new THREE.LineSegments(edges, mat);
-    line.position.y = 0.1;
-    return line;
+    const radius = this.footprint.w * this.tileSize * .5 + .27;
+    return ModelGeometry.selectionBrackets(radius, this.faction === 'player', true);
   }
 
   healthBarHeight() {
-    return 3.6 + Math.max(this.footprint.w, this.footprint.h) * 0.35;
+    if (this.type === 'wall') return 1.56;
+    if (this.type === 'turret_laser') return 4.8;
+    return this.footprint.w * 1.54;
   }
 
   createHealthBar() {
-    const width = Math.max(2.6, this.footprint.w * this.tileSize * 0.7);
-    const height = 0.2;
-    const group = new THREE.Group();
-    const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    const fill = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x33ff33, depthTest: false, depthWrite: false, side: THREE.DoubleSide })
-    );
-    fill.position.z = 0.02;
-    bg.renderOrder = 20;
-    fill.renderOrder = 21;
-    group.add(bg, fill);
-    group.userData.fill = fill;
-    group.userData.width = width;
-    group.visible = false;
-    return group;
+    const width = Math.max(2.6, this.footprint.w * this.tileSize * .65);
+    return ModelGeometry.createGauge(width, .14);
   }
 
   updateHealthBar(gameContext) {
@@ -429,17 +414,8 @@ class Building {
     bar.visible = show && (this.mesh ? this.mesh.visible !== false : true);
     if (!bar.visible) return;
 
-    bar.position.set(this.position.x, this.position.y + this.healthBarHeight(), this.position.z);
-    const cam = gameContext && gameContext.renderer && gameContext.renderer.camera;
-    if (cam) bar.lookAt(cam.position);
-
-    const fill = bar.userData.fill;
-    const width = bar.userData.width;
-    fill.scale.x = Math.max(0.02, ratio);
-    fill.position.x = -((1 - fill.scale.x) * width) / 2;
-    if (ratio < 0.3) fill.material.color.setHex(0xff3333);
-    else if (ratio < 0.6) fill.material.color.setHex(0xffaa00);
-    else fill.material.color.setHex(0x33ff33);
+    ModelGeometry.updateGauge(bar, this.position, this.healthBarHeight(), gameContext?.renderer?.camera,
+      this.isBuilding ? this.constructionProgress : ratio, this.isBuilding ? 0xffc35d : null);
   }
 
   applyConstructionFade(t) {
@@ -453,9 +429,11 @@ class Building {
           m.userData._baseOpacity = m.opacity !== undefined ? m.opacity : 1;
           m.userData._baseTransparent = !!m.transparent;
         }
-        m.transparent = true;
+        if (!m.transparent) {
+          m.transparent = true;
+          m.needsUpdate = true;
+        }
         m.opacity = Math.max(0.12, m.userData._baseOpacity * amt);
-        m.needsUpdate = true;
       });
     });
   }
@@ -568,6 +546,48 @@ class Building {
     }
   }
 
+  animateStructure(delta, isPowered) {
+    const ud = this.mesh.userData;
+    this.animationTime = (this.animationTime || this.id * 1.15) + delta;
+    const t = this.animationTime;
+    if (ud.beacon) ud.beacon.scale.setScalar(.65 + Math.pow(Math.max(0, Math.cos(t * 4)), 6));
+    if (ud.rotatingPart && (isPowered || ud.beacon)) ud.rotatingPart.rotation.y += (ud.beacon ? .76 : 1.84) * delta;
+    if (ud.fans) {
+      const speed = (this.currentProduction ? 10 : 4) * (isPowered || ud.coils ? 1 : .35);
+      for (const fan of ud.fans) fan.rotation.y += speed * delta;
+    }
+    if (ud.plume && this.mesh.visible) {
+      for (let i = 0; i < ud.plume.length; i++) {
+        const p = ud.plume[i];
+        const source = ud.stacks ? ud.stacks[i%2] : ud.coils[i%2].position;
+        const age = (t * .51 + i / ud.plume.length) % 1;
+        p.visible = true;
+        p.position.set(source.x + age * (1.6 + .37*Math.sin(t+i)),
+          (ud.stacks ? 6.15 : 4.75) + age * 3.87,source.z-.82*age);
+        p.scale.setScalar((ud.stacks ? 1.18 : 1.68) + age*2.27);
+        p.material.opacity = (ud.stacks ? .49 : .31) * Math.sin(age * Math.PI);
+      }
+    }
+    if (ud.flag) {
+      const pos = ud.flag.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        pos.setZ(i,.17 * x * Math.sin(5*x - 6*t));
+      }
+      pos.needsUpdate = true;
+    }
+    if (ud.door) {
+      const open = this.currentProduction && this.productionProgress > .84;
+      const target = open ? .05 : 1;
+      ud.door.scale.y += (target - ud.door.scale.y) * (1 - Math.exp(-5*delta));
+      ud.door.position.y = 2.7 - 1.2 * ud.door.scale.y;
+    }
+    if (ud.crystal) {
+      ud.crystal.rotation.y += delta;
+      ud.crystal.material.emissiveIntensity = isPowered ? .85 + .2 * Math.sin(5*t) : .08;
+    }
+  }
+
   update(delta, gameContext) {
     if (!this.isAlive) return;
 
@@ -592,10 +612,7 @@ class Building {
     // Check power availability
     const isPowered = gameContext.economy ? gameContext.economy.isBasePowered(this.faction) : true;
 
-    // Continuous animations (Radar dish spinning, power coils)
-    if (this.mesh.userData.rotatingPart && (isPowered || this.type === 'command_center')) {
-      this.mesh.userData.rotatingPart.rotation.y += 2.5 * delta;
-    }
+    this.animateStructure(delta, isPowered);
 
     // Repairing
     if (this.isRepairing && this.hp < this.maxHp) {

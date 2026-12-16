@@ -3,6 +3,16 @@
 // ==========================================================================
 
 class HudIcons {
+  // Frame order is shared with tests/bake_portraits.js. Blue, then red.
+  static columns = 5;
+  static frames = [
+    'command_center','power_plant','ore_refinery','barracks','war_factory',
+    'radar_facility','energy_storage','turret_gun','turret_rocket','turret_laser',
+    'wall','machine_gunner','grenadier','rocket_launcher','engineer',
+    'light_tracks','4x4_gunner','battle_tank','harvester','laser_colossus',
+    'helicopter','harrier_jet','command_center_advanced','barracks_advanced','storage_silo'
+  ];
+
   static paint(canvas, type, opts) {
     if (!canvas || !canvas.getContext) return;
     const size = canvas.width || 56;
@@ -10,6 +20,21 @@ class HudIcons {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const team = (opts && opts.team) || (typeof UnitModels !== 'undefined' && UnitModels.playerTeam) || 'blue';
+    const key = type + ':' + team;
+    if (canvas.portraitKey === key) return;
+    const sheet = document.getElementById('portrait-sheet');
+    const index = this.frames.indexOf(type);
+    if (sheet?.naturalWidth && index >= 0) {
+      const frame = index + (team === 'red' ? this.frames.length : 0);
+      const cell = sheet.naturalWidth / this.columns;
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(sheet, frame % this.columns * cell, Math.floor(frame / this.columns) * cell,
+        cell, cell, 0, 0, size, size);
+      canvas.portraitKey = key;
+      return;
+    }
+    // The original vector icons are available immediately on a slow link.
+    canvas.portraitKey = null;
     const isBlue = team !== 'red';
     const faction = isBlue ? '#1565c0' : '#b71c1c';
     const factionLite = isBlue ? '#42a5f5' : '#ef5350';

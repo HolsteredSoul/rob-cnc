@@ -7,7 +7,9 @@
     "test:mobile": "node tests/run_mobile_tests.js",
     "test:scripts": "node tests/run_script_load.js",
     "test:resources": "node tests/run_resource_tests.js",
+    "build:portraits": "node tests/bake_portraits.js",
     "benchmark:entities": "node tests/benchmark_entities.js",
-    "test:launch": "node tests/launch_page.js"
+    "test:launch": "node tests/launch_page.js",
+    "test:field": "node tests/run_field_ui.js"
   }
 }

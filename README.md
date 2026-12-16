@@ -91,7 +91,9 @@ Pick **Blue Force** for 15% more ground unit health or **Red Force** for 15% mor
 
 Start with map **0000** or shuffle the terrain. Type the same four digits on the same mission to replay a layout. The code controls the outposts, obstacles and landscape. AI decisions can still vary. Retry keeps your map and difficulty. Best victory times are saved in this browser by mission and difficulty, across map codes.
 
-Try this opening in Foothold on map 0000. Press **Q**, then **Send squad to A**. Place a power plant while your troops take the depot. Build a refinery near the gold crystals and decide whether to defend the depot or send troops to the workshop.
+Try this opening in Foothold on map 0000. Choose **Plan opening → A · Depot**, then deploy. Place a power plant while your troops take the depot. Build a refinery near the gold crystals and decide whether to defend the depot or send troops to the workshop.
+
+The planning map shows your HQ, ore fields in gold and three outposts. Choosing a site gives your starting army an attack-move order on deployment. **Hold at HQ** keeps the original start. Changing the mission or map clears the plan. The order applies to one deployment.
 
 | Outpost | Benefit while held |
 | --- | --- |
@@ -103,7 +105,9 @@ Keep ground troops in a ring for eight seconds. A second soldier or an engineer 
 
 Command points recharge at 0.4 per second plus 0.6 per secured outpost. Each powered Energy Storage building adds 0.2 per second and 25 capacity, up to two buildings. **Scan** costs 30 points and reveals the camera area for 14 seconds. **Airlift** costs 75 points and delivers two infantry after four seconds at the nearest secure outpost or HQ. An unsafe landing refunds the cost. A powered radar also enables one airstrike pass every 45 seconds.
 
-Additional barracks and factories can train in parallel. New orders go to the producer with the shortest remaining workload. Cancelling one unit refunds queued work before interrupting an active job.
+**Drones** costs 45 command points. For 10 seconds, three drones restore 6% of maximum health per second to the most damaged ground units in your selected squad. Without a friendly ground selection, they cover your whole ground force. You can change selection while the flight stays with its original group.
+
+Additional barracks and factories can train in parallel. Shift-click a unit card to order up to five with your available funds. Each goes to the producer with the shortest remaining workload. The production bar stays available across build tabs. Click an order to find the site, use **›** to cycle jobs or **×** to cancel and refund one unit. Queued work is refunded before an active job.
 
 ## Controls
 
@@ -112,16 +116,22 @@ Additional barracks and factories can train in parallel. New orders go to the pr
 | Select | Left-click or drag a box |
 | Move / attack | Right-click |
 | Select all combat units | Q |
+| Save / recall squads | Click an empty numbered slot to save, click again to recall. Shift-click to replace. Keyboard alternatives are Ctrl + 1–9 and 1–9 |
+| Center on a selection | Focus |
+| Call repair drones | V or Drones |
+| Queue up to five units | Shift-click a unit card |
 | Cycle box, line and column for the next move | F |
 | View an outpost / send a selected squad | Click / right-click its letter in the operations panel |
 | Attack-move | Shift + right-click on the field or minimap |
 | Move on the minimap | Right-click |
 | Build | Sidebar cards, then click the map |
-| Camera | W/A/D / arrow keys, screen-edge pan, minimap, mouse wheel zoom |
+| Camera | W/A/D / arrow keys, screen-edge pan, minimap, mouse wheel zoom at the cursor |
 | Stop units | `S` |
 | Jump to HQ | `H` |
 | Lock mouse in the window | Click the battlefield (Esc releases) |
 | Repair / sell | Sidebar mode buttons, then click a building |
+
+Selected squads show dashed paths and destination markers. Mint indicates a move order and orange indicates attack-move. Placing or selecting a defensive tower shows its coverage. Red indicates invalid placement.
 
 ### Phones and tablets
 
@@ -149,9 +159,12 @@ npm run test:scripts
 npm run test:resources
 npm run test:mobile
 npm run test:launch
+npm run test:field
 ```
 
-The launch test uses Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running it.
+The launch and field tests use Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running them. The field test exercises desktop and emulated touch controls across all three missions and writes review images to `output/playwright/field`.
+
+After changing models, run `npm run build:portraits` to regenerate `assets/portraits.webp` from the in-game meshes for both teams.
 
 ---
 

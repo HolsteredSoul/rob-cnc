@@ -21,9 +21,13 @@ class FogOfWar {
 
     // Off-screen canvas used as dynamic texture
     this.canvas = document.createElement('canvas');
-    this.canvas.width = 128; // Optimized resolution for smooth blur and high FPS
-    this.canvas.height = 128;
+    // Match texel centers to sight-grid centers to avoid a stepping edge
+    // as the camera or a scout crosses a cell.
+    this.canvas.width = width;
+    this.canvas.height = height;
     this.ctx = this.canvas.getContext('2d');
+    this.mask = this.ctx.createImageData(width, height);
+    this.blur = new Float32Array(width * height);
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.generateMipmaps = false;
@@ -103,11 +107,18 @@ class FogOfWar {
     if (!this.texture) return;
     const texture = this.texture;
     const bounds = new THREE.Vector2(this.worldWidth, this.worldHeight);
+    const wind = terrain.wind;
     const shade = shader => {
       shader.uniforms.fieldMask = { value: texture };
       shader.uniforms.fieldBounds = { value: bounds };
-      shader.vertexShader = 'varying vec2 fieldUV; uniform vec2 fieldBounds;\n' +
+      shader.uniforms.fieldWind = wind;
+      shader.vertexShader = 'varying vec2 fieldUV; uniform vec2 fieldBounds; uniform vec2 fieldWind;\n' +
         shader.vertexShader.replace('#include <project_vertex>', `
+          #ifdef WIND_GRASS
+            vec2 root = instanceMatrix[3].xz;
+            float gust = sin(dot(root, vec2(.83,.48)) + 390. * fieldWind.x);
+            transformed.x += transformed.y * transformed.y * (.33 + .32 * gust);
+          #endif
           #include <project_vertex>
           vec4 fieldPoint = vec4(transformed,1.);
           #ifdef USE_INSTANCING
@@ -120,13 +131,17 @@ class FogOfWar {
         shader.fragmentShader.replace('#include <fog_fragment>', `
           #include <fog_fragment>
           vec4 mist = texture2D(fieldMask, fieldUV);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, mist.rgb, mist.a);
+          #ifdef FIELD_PARTICLE
+            gl_FragColor.a *= 1.0 - mist.a;
+          #else
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, mist.rgb, mist.a);
+          #endif
         `);
     };
     const roots = [...terrain.trees, ...terrain.obstacles, ...terrain.oreDeposits.map(o => o.mesh)];
     if (terrain.dressing) roots.push(terrain.dressing);
     roots.forEach(root => root.traverse(obj => {
-      if (obj.isMesh) obj.material.onBeforeCompile = shade;
+      if (obj !== terrain.tracks && (obj.isMesh || obj.material?.defines?.FIELD_PARTICLE)) obj.material.onBeforeCompile = shade;
     }));
   }
 
@@ -194,46 +209,32 @@ class FogOfWar {
   drawFogTexture() {
     const w = this.canvas.width;
     const h = this.canvas.height;
-    const imgData = this.ctx.createImageData(w, h);
-    const data = imgData.data;
-
-    const scaleX = this.gridWidth / w;
-    const scaleZ = this.gridHeight / h;
-
-    for (let py = 0; py < h; py++) {
-      const gz = Math.min(this.gridHeight - 1, Math.floor(py * scaleZ));
-      const row = gz * this.gridWidth;
-      const rowPixelOffset = py * w * 4;
-
-      for (let px = 0; px < w; px++) {
-        const gx = Math.min(this.gridWidth - 1, Math.floor(px * scaleX));
-        const val = this.visibility[row + gx];
-        const pIdx = rowPixelOffset + px * 4;
-
-        if (val === FOW_VISIBLE) {
-          // Transparent (fully visible)
-          data[pIdx] = 0;
-          data[pIdx + 1] = 0;
-          data[pIdx + 2] = 0;
-          data[pIdx + 3] = 0;
-        } else if (val === FOW_EXPLORED) {
-          // Dimmed Fog of War
-          data[pIdx] = 10;
-          data[pIdx + 1] = 15;
-          data[pIdx + 2] = 20;
-          data[pIdx + 3] = 112;
-        } else {
-          // Full Shroud
-          const line = (px % 8 === 0 || py % 8 === 0) ? 4 : 0;
-          data[pIdx] = 8 + line;
-          data[pIdx + 1] = 15 + line;
-          data[pIdx + 2] = 20 + line;
-          data[pIdx + 3] = 255; // 100% black
-        }
+    const data = this.mask.data;
+    const alpha = [255, 112, 0];
+    const src = this.visibility, tmp = this.blur;
+    // Separable 5-tap filter on the visual mask only. Gameplay sight and
+    // radar tests continue to use the unsmoothed visibility array.
+    for (let z=0; z<h; z++) {
+      const first = z*w, last = first+w-1;
+      for (let i=first; i<=last; i++) {
+        tmp[i] = (alpha[src[Math.max(first,i-2)]] + 4*alpha[src[Math.max(first,i-1)]] +
+          6*alpha[src[i]] + 4*alpha[src[Math.min(last,i+1)]] + alpha[src[Math.min(last,i+2)]]) / 16;
+      }
+    }
+    for (let z=0; z<h; z++) {
+      const r0 = Math.max(0,z-2)*w, r1 = Math.max(0,z-1)*w;
+      const r3 = Math.min(h-1,z+1)*w, r4 = Math.min(h-1,z+2)*w;
+      for (let x=0; x<w; x++) {
+        const i = x + z*w, p = 4*i;
+        const opacity = (tmp[r0+x] + 4*tmp[r1+x] + 6*tmp[i] + 4*tmp[r3+x] + tmp[r4+x])/16;
+        data[p] = 10;
+        data[p+1] = 20;
+        data[p+2] = 29;
+        data[p+3] = opacity;
       }
     }
 
-    this.ctx.putImageData(imgData, 0, 0);
+    this.ctx.putImageData(this.mask, 0, 0);
     this.texture.needsUpdate = true;
   }
 }

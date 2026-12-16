@@ -21,7 +21,7 @@ class GameRenderer {
     this.currentPos = new THREE.Vector3(50, 48, 86); // Angled C&C perspective
     this.camOffset = new THREE.Vector3(0, 48, 36);  // ~53 degree isometric tilt
     this.zoomLevel = 1.0;
-    this.minZoom = 0.55;
+    this.minZoom = 0.38;
     this.maxZoom = 1.8;
     
     // Pan speeds
@@ -150,8 +150,9 @@ class GameRenderer {
       }
       e.preventDefault();
       if (this.lockEnabled || this.pointerInside || this.pointerLocked) {
-        const zoomDelta = e.deltaY * 0.0012;
-        this.zoomLevel = Math.max(this.minZoom, Math.min(this.maxZoom, this.zoomLevel + zoomDelta));
+        // Keep the inspected squad under the cursor, even in pointer lock.
+        const pointer = this.getPointerClient(e);
+        this.zoomAtClient(Math.exp(e.deltaY * .00125), pointer);
       }
     }, { passive: false });
 
@@ -388,13 +389,13 @@ class GameRenderer {
   }
 
   setupLighting() {
-    // Ambient light: cool military blue tone
-    const ambient = new THREE.AmbientLight(0x8cb0c8, 0.75);
+    // Cool sky fill balances the warm low sun in the shadowed faces.
+    const ambient = new THREE.HemisphereLight(0xc6dcf0, 0xb9a48a, .65);
     this.scene.add(ambient);
 
     // Main Sun Directional Light with Shadows
-    this.sunLight = new THREE.DirectionalLight(0xfffaed, 1.25);
-    this.sunLight.position.set(80, 120, 60);
+    this.sunLight = new THREE.DirectionalLight(0xffecd5, 1.03);
+    this.sunLight.position.set(80, 100, 60);
     this.sunLight.castShadow = true;
     
     // High-resolution shadow frustum covering RTS battlefield area
@@ -412,7 +413,7 @@ class GameRenderer {
     this.scene.add(this.sunLight);
 
     // Tactical ground rim light
-    const rimLight = new THREE.DirectionalLight(0x336688, 0.4);
+    const rimLight = new THREE.DirectionalLight(0x83aece, 0.23);
     rimLight.position.set(-60, 40, -60);
     this.scene.add(rimLight);
   }
@@ -450,7 +451,7 @@ class GameRenderer {
     
     // Keep sun shadow camera centered on the active viewport
     if (this.sunLight) {
-      this.sunLight.position.set(this.targetPos.x + 80, 120, this.targetPos.z + 60);
+      this.sunLight.position.set(this.targetPos.x + 80, 100, this.targetPos.z + 60);
       this.sunLight.target.position.set(this.targetPos.x, 0, this.targetPos.z);
       this.sunLight.target.updateMatrixWorld();
     }

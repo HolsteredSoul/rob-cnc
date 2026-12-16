@@ -44,12 +44,12 @@ const MISSIONS = [
     tutorialSteps: [
       {
         id: 'move_units',
-        instruction: 'SELECT & MOVE • Drag a box around your infantry or press Q. Right-click inside ring A to capture the outpost.',
+        instruction: 'SELECT & MOVE • Press Q to select your army. Right-click inside ring A to capture the outpost.',
         check: (ctx) => ctx.playerHasMovedUnits
       },
       {
         id: 'build_power',
-        instruction: 'POWER GRID • Choose Power Plant under Struct. Place it near HQ and wait for construction to finish.',
+        instruction: 'POWER GRID • Choose Power Plant in Base and place it near HQ. Wait for construction to finish.',
         check: (ctx) => ctx.entityManager.getPlayerBuildings().some(b => b.type === 'power_plant' && !b.isBuilding)
       },
       {
@@ -274,7 +274,9 @@ class MissionManager {
     for (const site of this.field.sites) fogOfWar.revealPermanent(site.x, site.z, 10);
 
     // 8. Pan Camera to player Command Center
-    renderer.panTo(pStart.x + 3, pStart.z + (index === 0 ? 6 : 11));
+    // Frame the starting squad, nearby ore and the first approach together.
+    renderer.zoomLevel = 1;
+    renderer.panTo(pStart.x + (index === 0 ? 9 : 5), pStart.z + (index === 0 ? 10 : 14));
 
     // 9. Sound FX & Speech announcement
     if (soundFX) {
@@ -349,9 +351,9 @@ class MissionManager {
         if (this.gameContext.renderer.touchInput) {
           const touchInstructions = {
             move_units: 'SELECT & MOVE: Tap infantry, then tap ground to move. Drag to pan; pinch to zoom. Use Select Area for squads.',
-            build_power: 'POWER: Open Build > STRUCT. Tap Power Plant, tap ground near your base, then Place. Two fingers move the camera.',
+            build_power: 'Open Build → Base. Tap Power Plant, tap ground near HQ, then Place. Use two fingers to move the camera.',
             build_refinery: 'ECONOMY: Build an Ore Refinery near golden ore. Its Harvester starts mining automatically when construction finishes.',
-            build_barracks: 'INFANTRY: Open Build > STRUCT and place a Barracks near your base.',
+            build_barracks: 'Open Build → Base and place a Barracks near HQ.',
             train_troops: 'REINFORCEMENTS: Open Build > INFANTRY. Tap troop cards to train at least 3 soldiers. Cancel one removes a queued unit.',
             destroy_enemy: 'ASSAULT: Select your squad, use Attack-Move, then tap southeast. Reveal and destroy the enemy Command Center!'
           };
