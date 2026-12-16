@@ -58,6 +58,7 @@ class HUD {
     this.initDOMReferences();
     this.initEventListeners();
     this.initTouchControls();
+    this.initMouseControls();
     this.initSquadTools();
     document.getElementById('portrait-sheet')?.addEventListener('load', () => {
       for (const card of document.querySelectorAll('.build-card')) {
@@ -66,6 +67,33 @@ class HUD {
     }, {once:true});
 
     this.refreshBuildCards();
+  }
+
+  initMouseControls() {
+    const controls = document.getElementById('mouse-controls');
+    if (!controls) return;
+    const { renderer } = this.ctx;
+    const cursor = document.getElementById('cursor-speed');
+    const edge = document.getElementById('edge-speed');
+    const refresh = () => {
+      cursor.value = Math.round(renderer.cursorSensitivity * 100);
+      edge.value = Math.round(renderer.edgeSensitivity * 100);
+      for (const slider of [cursor, edge]) {
+        const label = slider.value === '0' ? 'Off' : slider.value + '%';
+        slider.nextElementSibling.value = label;
+        slider.setAttribute('aria-valuetext', label);
+      }
+    };
+    controls.addEventListener('input', () => {
+      renderer.setMouseSpeeds(cursor.valueAsNumber / 100, edge.valueAsNumber / 100);
+      refresh();
+    });
+    document.getElementById('reset-mouse').addEventListener('click', () => {
+      renderer.setMouseSpeeds(1, 1);
+      refresh();
+    });
+    // The bracket keys may have changed speed since the menu was last opened.
+    this.refreshMouseControls = refresh;
   }
 
   initSquadTools() {
@@ -1012,6 +1040,7 @@ class HUD {
 
   showMissionModal() {
     if (this.ctx.pause) this.ctx.pause();
+    this.refreshMouseControls?.();
     this.cancelSell();
     this.modalMission.querySelectorAll('.mission-card').forEach(card => card.classList.toggle('selected',
       Number(card.dataset.mission) === this.ctx.missionManager.currentMissionIndex));

@@ -120,7 +120,9 @@ try {
   assert(idlePan.x === 0 && idlePan.z === 0, 'edge pan must be zero when the pointer left the window');
   renderer.pointerInside = true;
   renderer.virtualCursor = { x: 0, y: 200 };
-  renderer.lockRoot = { getBoundingClientRect() { return { left: 0, top: 0, right: 1000, bottom: 720 }; } };
+  const lockRoot = renderer.lockRoot;
+  const bounds = { left: 0, top: 0, right: 1000, bottom: 720 };
+  renderer.lockRoot = { getBoundingClientRect: () => ({ ...bounds }) };
   const edgePan = renderer.getEdgePan();
   assert(edgePan.x < 0, 'left-edge pan should move camera left/west');
   renderer.setPlayCapture(true);
@@ -134,15 +136,49 @@ try {
   const before = { x: renderer.virtualCursor.x, y: renderer.virtualCursor.y };
   renderer.applyMouseMove({ movementX: 400, movementY: -300, clientX: 0, clientY: 0 });
   assert(renderer.virtualCursor.x === before.x && renderer.virtualCursor.y === before.y, 'lock recenter jump must not move the virtual cursor');
+  renderer.applyMouseMove({ movementX: 1, movementY: -1 });
+  assert(renderer.virtualCursor.x === 121 && renderer.virtualCursor.y === 79, 'first fine movement was swallowed');
   renderer._lockWarmup = 0;
-  renderer.cursorSensitivity = 1;
-  renderer.lockRoot = { getBoundingClientRect() { return { left: 0, top: 0, right: 1920, bottom: 1080 }; } };
-  renderer.virtualCursor = { x: 200, y: 200 };
-  renderer.applyMouseMove({ movementX: 10, movementY: 0, clientX: 0, clientY: 0 });
-  assert(renderer.virtualCursor.x > 210, 'locked cursor should scale with window size (x=' + renderer.virtualCursor.x + ')');
+  for (const [right, bottom] of [[1000, 720], [1280, 720], [1920, 1080], [3840, 2160]]) {
+    Object.assign(bounds, { right, bottom });
+    for (const count of [1, 6, 120]) {
+      renderer.seedVirtualCursor(200, 200);
+      for (let i = 0; i < count; i++) renderer.applyMouseMove({ movementX: 120 / count, movementY: -60 / count });
+      assert(renderer.virtualCursor.x === 320 && renderer.virtualCursor.y === 140,
+        'cursor speed changed with viewport or mouse event batching at ' + right + 'px, ' + count + ' events');
+    }
+  }
+  renderer.setMouseSpeeds(0.5, 0);
+  renderer.applyMouseMove({ movementX: 11, movementY: -7 });
+  assert(renderer.virtualCursor.x === 325.5 && renderer.virtualCursor.y === 136.5, 'fractional sensitivity lost precision');
+  renderer.seedVirtualCursor(1, 200);
+  assert(renderer.getEdgePan().x === 0, 'edge scroll off should stop the camera');
+  renderer.setMouseSpeeds(1, 1);
+  const panDistance = (x, y) => {
+    renderer.panTo(80, 80);
+    renderer.seedVirtualCursor(x, y);
+    renderer.update(0.1);
+    return Math.hypot(renderer.targetPos.x - 80, renderer.targetPos.z - 80);
+  };
+  const maximum = panDistance(1, 200);
+  const partial = panDistance(9, 200);
+  assert(panDistance(16, 200) === 0 && partial > 0 && partial < maximum, 'edge speed should ramp up with proximity');
+  assert(Math.abs(panDistance(1, 1) - maximum) < 1e-6, 'corners must not boost edge speed');
+  renderer.keysDown.arrowright = true;
+  const keyDistance = panDistance(1, 200);
+  assert(renderer.targetPos.x > 80 && keyDistance > maximum, 'keyboard pan should override slower edge scrolling');
+  renderer.keysDown.arrowright = false;
+  renderer.seedVirtualCursor(2880, 1080);
+  sandbox.document.pointerLockElement = renderer.lockRoot;
+  renderer.onPointerLockChange();
+  Object.assign(bounds, { right: 1280, bottom: 720 });
+  renderer.onResize();
+  assert(renderer.virtualCursor.x === 960 && renderer.virtualCursor.y === 360 && !renderer.getEdgePan().x,
+    'leaving fullscreen must keep the cursor on screen without starting a pan');
+  renderer.lockRoot = lockRoot;
   renderer.setPlayCapture(false);
   assert(renderer.lockEnabled === false, 'lobby should release pointer lock');
-  console.log('pointer lock / edge-pan idle: ok');
+  console.log('pointer lock, cursor speed, edge and keyboard panning: ok');
 
   const mini = ctx.minimap;
   assert(mini && typeof mini.panFromClient === 'function', 'minimap missing panFromClient');

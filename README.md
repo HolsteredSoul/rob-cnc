@@ -131,10 +131,12 @@ The battlefield camera also zooms closer. Infantry switch to the full rig detail
 | Attack-move | Shift + right-click on the field or minimap |
 | Move on the minimap | Right-click |
 | Build | Sidebar cards, then click the map |
-| Camera | W/A/D / arrow keys, screen-edge pan, minimap, mouse wheel zoom at the cursor |
+| Camera | W/A/D or arrow keys, screen-edge pan, middle-button drag, minimap, mouse wheel zoom at the cursor |
 | Stop units | `S` |
 | Jump to HQ | `H` |
 | Lock mouse in the window | Click the battlefield (Esc releases) |
+| Locked cursor speed | Press `[` to slow down or `]` to speed up in 10% steps |
+| Mouse controls | Open **Menu → Mouse controls** to adjust cursor and edge scrolling speeds separately. Set edge scrolling to **Off** to disable it. Both settings are saved in this browser. |
 | Repair / sell | Sidebar mode buttons, then click a building |
 
 Selected squads show dashed paths and destination markers. Mint indicates a move order and orange indicates attack-move. Placing or selecting a defensive tower shows its coverage. Red indicates invalid placement.

@@ -126,7 +126,22 @@ async function run() {
     await shot(desktop, 'wide-desktop');
     await desktop.evaluate(() => gameContext.renderer.exitPlayLock());
     await desktop.waitForFunction(() => !document.pointerLockElement);
+    await desktop.keyboard.press('[');
     await desktop.click('#btn-menu');
+    await desktop.click('#mouse-controls summary');
+    assert.equal(await desktop.inputValue('#cursor-speed'), '90');
+    await desktop.press('#cursor-speed', 'ArrowLeft');
+    await desktop.press('#edge-speed', 'Home');
+    assert.equal(await desktop.textContent('output[for="edge-speed"]'), 'Off');
+    assert.deepEqual(await desktop.evaluate(() => [
+      gameContext.renderer.cursorSensitivity, gameContext.renderer.edgeSensitivity,
+      localStorage.getItem('vanguard-cursor-sens'), localStorage.getItem('vanguard-edge-sens')
+    ]), [0.8, 0, '0.8', '0']);
+    await desktop.click('#reset-mouse');
+    assert.deepEqual(await desktop.evaluate(() => [
+      gameContext.renderer.cursorSensitivity, gameContext.renderer.edgeSensitivity
+    ]), [1, 1]);
+    console.log('PASS cursor shortcut, independent mouse settings, storage and reset');
     await desktop.click('#btn-back-to-lobby');
     await desktop.click('#modal-lobby [data-mission="1"]');
     await desktop.fill('#map-code', '0000');

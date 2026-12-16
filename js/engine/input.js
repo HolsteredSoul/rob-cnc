@@ -1045,9 +1045,9 @@ class InputManager {
     }
 
     if (key === '[' || key === ']') {
-      if (this.ctx.renderer && typeof this.ctx.renderer.adjustCursorSensitivity === 'function') {
-        this.ctx.renderer.adjustCursorSensitivity(key === ']' ? 0.1 : -0.1);
-      }
+      const renderer = this.ctx.renderer;
+      renderer.setMouseSpeeds(renderer.cursorSensitivity + (key === ']' ? 0.1 : -0.1));
+      this.ctx.hud?.showCommandFeedback('Locked cursor speed ' + Math.round(renderer.cursorSensitivity * 100) + '%');
       return;
     }
 

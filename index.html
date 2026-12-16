@@ -6,7 +6,7 @@
   <title>Operation Vanguard</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/style.css?v=20261216b">
-  <link rel="stylesheet" href="css/command.css?v=20261216b">
+  <link rel="stylesheet" href="css/command.css?v=20261216c">
   <script src="lib/three.min.js"></script>
   <script src="js/engine/scene_resources.js?v=20261216b"></script>
 </head>
@@ -294,7 +294,21 @@
         <span class="cnc-modal-title">Mission paused</span>
       </div>
       <div class="cnc-modal-body">
-        
+        <details class="guide" id="mouse-controls">
+          <summary>Mouse controls</summary>
+          <div class="mouse-speeds">
+            <label for="cursor-speed">Locked cursor</label>
+            <input id="cursor-speed" type="range" min="40" max="250" step="10" value="100">
+            <output for="cursor-speed">100%</output>
+            <label for="edge-speed">Edge scrolling</label>
+            <input id="edge-speed" type="range" min="0" max="200" step="10" value="100">
+            <output for="edge-speed">100%</output>
+          </div>
+          <div class="mouse-help">
+            <span>During play, <kbd>[</kbd> slows the cursor and <kbd>]</kbd> speeds it up.</span>
+            <button type="button" id="reset-mouse">Reset speeds</button>
+          </div>
+        </details>
         <details class="guide">
           <summary>Field guide &amp; controls</summary>
           <p>Move ground troops into a ring for 8 seconds. More troops or an engineer speed up capture. Clear the enemy first to restore benefits. Aircraft and harvesters cannot capture.</p>
@@ -387,8 +401,8 @@
   <script src="js/engine/terrain.js?v=20261216b"></script>
   <script src="js/engine/fog_of_war.js?v=20261216b"></script>
   <script src="js/engine/pathfinding.js?v=20261216b"></script>
-  <script src="js/engine/renderer.js?v=20261216b"></script>
-  <script src="js/engine/input.js?v=20261216b"></script>
+  <script src="js/engine/renderer.js?v=20261216c"></script>
+  <script src="js/engine/input.js?v=20261216c"></script>
   <script src="js/economy/economy.js?v=20261216b"></script>
   <script src="js/ai/skirmish_ai.js?v=20261216b"></script>
   <script src="js/levels/field_operations.js?v=20261216b"></script>
@@ -396,7 +410,7 @@
   <script src="js/ui/minimap.js?v=20261216b"></script>
   <script src="js/ui/icons.js?v=20261216b"></script>
   <script src="js/ui/field_hud.js?v=20261216b"></script>
-  <script src="js/ui/hud.js?v=20261216b"></script>
+  <script src="js/ui/hud.js?v=20261216c"></script>
   <script src="js/ui/hangar.js?v=20261216b"></script>
   <script src="js/main.js?v=20261216b"></script>
 </body>

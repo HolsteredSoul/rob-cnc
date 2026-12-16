@@ -199,6 +199,17 @@
 .guide { font: 14px/1.45 Arial, sans-serif; margin-bottom: 16px; }
 .guide summary { cursor: pointer; font-weight: bold; color: #ffb583; }
 .guide p { margin: 8px 0; }
+.mouse-speeds {
+  display: grid; grid-template-columns: auto 1fr 5ch; gap: 8px 14px; align-items: center;
+  margin: 10px 0; padding: 12px; background: #0e1b24; border: 1px solid #324955;
+}
+.mouse-speeds input { width: 100%; min-width: 0; accent-color: var(--cnc-blue); cursor: pointer; }
+.mouse-speeds output { text-align: right; color: var(--cnc-blue); font: bold 14px var(--mono); }
+.mouse-help { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 13px; }
+.mouse-help kbd { color: #fff; font-weight: bold; }
+#reset-mouse { padding: 6px 10px; border: 1px solid #476777; background: #19303d; color: #edf2f5; cursor: pointer; }
+#reset-mouse:hover { border-color: var(--cnc-blue); }
+@media (pointer: coarse) and (not (any-pointer: fine)) { #mouse-controls { display: none; } }
 .cnc-modal { border-radius: 2px; border-width: 1px; border-top: 3px solid var(--signal); }
 .cnc-modal-title { color: #fff; text-shadow: none; text-transform: uppercase; }
 .cnc-btn-primary { color: #141b1f; background: var(--signal); border-color: var(--signal); }

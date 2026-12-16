@@ -26,7 +26,7 @@ class GameRenderer {
     
     // Pan speeds
     this.keyPanSpeed = 45;
-    this.edgePanSpeed = 40;
+    this.edgePanSpeed = 28;
     this.keysDown = {};
     this.mousePos = { x: 0, y: 0 };
     this.isMiddleDragging = false;
@@ -38,11 +38,13 @@ class GameRenderer {
     this.mobileGraphics = this.touchInput;
     this.virtualCursor = { x: 400, y: 300 };
     this.lockRoot = null;
+    this.lockBounds = null;
     this.cursorEl = null;
     this.lockHintEl = null;
     this.orderCursor = 'select';
     this._lockWarmup = 0;
-    this.cursorSensitivity = this.loadCursorSensitivity();
+    this.cursorSensitivity = this.loadMouseSetting('vanguard-cursor-sens', 0.4, 2.5);
+    this.edgeSensitivity = this.loadMouseSetting('vanguard-edge-sens', 0, 2);
     
     // Map bounds (clamping)
     this.mapBounds = { minX: 10, maxX: 190, minZ: 10, maxZ: 190 };
@@ -123,14 +125,15 @@ class GameRenderer {
     document.addEventListener('pointerlockchange', () => this.onPointerLockChange());
     document.addEventListener('mozpointerlockchange', () => this.onPointerLockChange());
 
-    this.canvas.addEventListener('mousedown', (e) => {
-      if (this.touchInput) return;
-      if (e.button === 1) {
-        this.isMiddleDragging = true;
-        const pt = this.getPointerClient(e);
-        this.lastMousePos = { x: pt.x, y: pt.y };
-        e.preventDefault();
-      }
+    // While locked, mouse events target the game container, even over the canvas.
+    this.lockRoot.addEventListener('mousedown', (e) => {
+      if (this.touchInput || e.button !== 1) return;
+      const pt = this.getPointerClient(e);
+      const target = this.pointerLocked ? document.elementFromPoint(pt.x, pt.y) : e.target;
+      if (target !== this.canvas) return;
+      this.isMiddleDragging = true;
+      this.lastMousePos = pt;
+      e.preventDefault();
     });
 
     window.addEventListener('mouseup', (e) => {
@@ -169,10 +172,14 @@ class GameRenderer {
 
   seedVirtualCursor(x, y) {
     if (typeof x !== 'number' || typeof y !== 'number') return;
+    this.setCursorPosition(x, y);
+    this.syncCursorHud();
+  }
+
+  setCursorPosition(x, y) {
     const bounds = this.getLockBounds();
     this.virtualCursor.x = Math.max(bounds.left + 1, Math.min(bounds.right - 1, x));
     this.virtualCursor.y = Math.max(bounds.top + 1, Math.min(bounds.bottom - 1, y));
-    this.syncCursorHud();
   }
 
   applyMouseMove(e) {
@@ -180,21 +187,18 @@ class GameRenderer {
     if (this.pointerLocked) {
       const mx = e.movementX || 0;
       const my = e.movementY || 0;
-      // Pointer lock recenters the OS cursor and fires a huge first delta.
+      // Reject recenter jumps during lock transitions only. A fast sweep can
+      // legitimately cover more than 80 pixels in a single mousemove.
       if (this._lockWarmup > 0) {
         this._lockWarmup -= 1;
-        this.pointerInside = true;
-        this.syncCursorHud();
-        return;
+        if (Math.abs(mx) > 80 || Math.abs(my) > 80) return;
       }
-      if (Math.abs(mx) > 80 || Math.abs(my) > 80) {
-        this.pointerInside = true;
-        return;
-      }
-      const scaled = this.scaleLockedMouseDelta(mx, my);
-      const bounds = this.getLockBounds();
-      this.virtualCursor.x = Math.max(bounds.left + 1, Math.min(bounds.right - 1, this.virtualCursor.x + scaled.x));
-      this.virtualCursor.y = Math.max(bounds.top + 1, Math.min(bounds.bottom - 1, this.virtualCursor.y + scaled.y));
+      // Browser deltas already include platform pointer settings. Keep gain
+      // independent of window size, WebGL resolution and event batching.
+      this.setCursorPosition(
+        this.virtualCursor.x + mx * this.cursorSensitivity,
+        this.virtualCursor.y + my * this.cursorSensitivity
+      );
       this.pointerInside = true;
     } else {
       this.virtualCursor.x = e.clientX;
@@ -217,57 +221,37 @@ class GameRenderer {
     }
 
     if (this.isMiddleDragging) {
-      const dx = this.virtualCursor.x - this.lastMousePos.x;
-      const dy = this.virtualCursor.y - this.lastMousePos.y;
-      this.targetPos.x -= dx * 0.12 * this.zoomLevel;
-      this.targetPos.z -= dy * 0.12 * this.zoomLevel;
-      this.clampTargetPos();
+      this.panBetweenClients(this.lastMousePos, this.virtualCursor);
       this.lastMousePos = { x: this.virtualCursor.x, y: this.virtualCursor.y };
     }
 
     this.syncCursorHud();
   }
 
-  loadCursorSensitivity() {
+  loadMouseSetting(key, min, max) {
     try {
-      const v = parseFloat(localStorage.getItem('vanguard-cursor-sens'));
-      if (v >= 0.4 && v <= 2.5) return v;
+      const v = parseFloat(localStorage.getItem(key));
+      if (v >= min && v <= max) return v;
     } catch (err) { /* no storage */ }
     return 1;
   }
 
-  saveCursorSensitivity() {
+  setMouseSpeeds(cursor, edge = this.edgeSensitivity) {
+    this.cursorSensitivity = Math.max(0.4, Math.min(2.5, Math.round(cursor * 10) / 10));
+    this.edgeSensitivity = Math.max(0, Math.min(2, Math.round(edge * 10) / 10));
     try {
       localStorage.setItem('vanguard-cursor-sens', String(this.cursorSensitivity));
+      localStorage.setItem('vanguard-edge-sens', String(this.edgeSensitivity));
     } catch (err) { /* no storage */ }
-  }
-
-  adjustCursorSensitivity(delta) {
-    const next = Math.max(0.4, Math.min(2.5, (this.cursorSensitivity || 1) + delta));
-    this.cursorSensitivity = Math.round(next * 10) / 10;
-    this.saveCursorSensitivity();
-    if (this.lockHintEl && this.lockEnabled) {
-      this.lockHintEl.classList.remove('hidden');
-      this.lockHintEl.textContent = 'CURSOR SENS ' + this.cursorSensitivity.toFixed(1) + '  ([ ] to adjust)';
-    }
-  }
-
-  scaleLockedMouseDelta(mx, my) {
-    const bounds = this.getLockBounds();
-    const w = Math.max(1, bounds.right - bounds.left);
-    const h = Math.max(1, bounds.bottom - bounds.top);
-    const sizeScale = Math.max(0.85, Math.min(2.4, Math.hypot(w, h) / Math.hypot(1280, 720)));
-    const mag = Math.hypot(mx, my);
-    const accel = mag <= 2 ? 1 : 1 + Math.min(0.7, (mag - 2) * 0.04);
-    const sens = (this.cursorSensitivity || 1) * sizeScale * accel;
-    return { x: mx * sens, y: my * sens };
   }
 
   getLockBounds() {
     const root = this.lockRoot;
     if (root && root.getBoundingClientRect) {
       const r = root.getBoundingClientRect();
-      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      if (r.right > r.left && r.bottom > r.top) {
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      }
     }
     return { left: 0, top: 0, right: window.innerWidth || 1280, bottom: window.innerHeight || 720 };
   }
@@ -284,8 +268,12 @@ class GameRenderer {
     if (this.pointerLocked) {
       this.pointerInside = true;
       this._lockWarmup = 3;
+      this.lockBounds = this.getLockBounds();
     } else {
       this._lockWarmup = 0;
+      this.lockBounds = null;
+      this.isMiddleDragging = false;
+      this.pointerInside = false;
     }
     const root = this.lockRoot || document.body;
     if (root && root.classList) {
@@ -363,29 +351,25 @@ class GameRenderer {
       } else {
         this.lockHintEl.classList.remove('hidden');
         this.lockHintEl.textContent = this.pointerLocked
-          ? 'Esc releases mouse'
+          ? 'Esc releases mouse · [ ] speed'
           : 'Click field to lock mouse';
       }
     }
   }
 
   getEdgePan() {
-    if (this.touchInput) return { x: 0, z: 0 };
+    if (this.touchInput || this.isMiddleDragging || !this.edgeSensitivity) return { x: 0, z: 0 };
     if (!this.pointerInside && !this.pointerLocked) return { x: 0, z: 0 };
 
-    const edgeThreshold = 24;
+    // Start gently inside the outer 16 CSS pixels. The locked cursor stops
+    // one pixel short of the boundary, so that is already full speed.
     const bounds = this.getLockBounds();
-    const x = this.virtualCursor.x;
-    const y = this.virtualCursor.y;
-    let moveX = 0;
-    let moveZ = 0;
-
-    if (x <= bounds.left + edgeThreshold) moveX -= 0.9;
-    if (x >= bounds.right - edgeThreshold) moveX += 0.9;
-    if (y <= bounds.top + edgeThreshold) moveZ -= 0.9;
-    if (y >= bounds.bottom - edgeThreshold) moveZ += 0.9;
-
-    return { x: moveX, z: moveZ };
+    const { x, y } = this.virtualCursor;
+    const strength = distance => Math.max(0, Math.min(1, (16 - distance) / 15));
+    return {
+      x: strength(bounds.right - x) - strength(x - bounds.left),
+      z: strength(bounds.bottom - y) - strength(y - bounds.top)
+    };
   }
 
   setupLighting() {
@@ -429,13 +413,18 @@ class GameRenderer {
     if (this.keysDown['a'] || this.keysDown['arrowleft']) moveX -= 1;
     if (this.keysDown['d'] || this.keysDown['arrowright']) moveX += 1;
 
-    const edge = this.getEdgePan();
-    moveX += edge.x;
-    moveZ += edge.z;
+    let panSpeed = this.keyPanSpeed;
+    if (!moveX && !moveZ) {
+      const edge = this.getEdgePan();
+      moveX = edge.x;
+      moveZ = edge.z;
+      panSpeed = this.edgePanSpeed * this.edgeSensitivity;
+    }
 
     if (moveX !== 0 || moveZ !== 0) {
-      const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
-      const speed = this.keyPanSpeed * this.zoomLevel * delta;
+      // Limit diagonal speed without boosting partial edge input to full speed.
+      const len = Math.max(1, Math.hypot(moveX, moveZ));
+      const speed = panSpeed * this.zoomLevel * delta;
       this.targetPos.x += (moveX / len) * speed;
       this.targetPos.z += (moveZ / len) * speed;
       this.clampTargetPos();
@@ -602,6 +591,18 @@ class GameRenderer {
 
   onResize() {
     if (!this.canvas || !this.camera || !this.renderer) return;
+    // Keep the cursor in the same relative place when leaving fullscreen.
+    // Clamping the old coordinates to a smaller window would trigger edge pan.
+    if (this.pointerLocked && this.lockBounds) {
+      const old = this.lockBounds;
+      const next = this.getLockBounds();
+      const u = (this.virtualCursor.x - old.left) / (old.right - old.left);
+      const v = (this.virtualCursor.y - old.top) / (old.bottom - old.top);
+      this.lockBounds = next;
+      this.seedVirtualCursor(next.left + u * (next.right - next.left), next.top + v * (next.bottom - next.top));
+      this.lastMousePos = { ...this.virtualCursor };
+      this._lockWarmup = 3;
+    }
     const { width, height } = this.getViewportSize();
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
