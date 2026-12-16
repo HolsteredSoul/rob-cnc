@@ -152,6 +152,14 @@ async function run() {
 
     const phone = await open(390, 844, true);
     await shot(phone, 'portrait');
+    const title = await phone.locator('#modal-lobby .wordmark').boundingBox();
+    const button = await phone.locator('#open-hangar').boundingBox();
+    assert(button.y >= title.y + title.height,'hangar button covers the portrait lobby title');
+    await phone.tap('#open-hangar');
+    await phone.tap('#hangar-motion');
+    await phone.waitForFunction(() => gameContext.hangar.actor.mesh.userData.drive > .5);
+    await phone.tap('#close-hangar');
+    await phone.waitForSelector('#viewport > #three-canvas');
     await phone.tap('#btn-recon');
     await phone.tap('#recon-orders [data-opening="0"]');
     await phone.tap('#btn-deploy-forces');

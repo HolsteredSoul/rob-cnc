@@ -21,7 +21,7 @@ class GameRenderer {
     this.currentPos = new THREE.Vector3(50, 48, 86); // Angled C&C perspective
     this.camOffset = new THREE.Vector3(0, 48, 36);  // ~53 degree isometric tilt
     this.zoomLevel = 1.0;
-    this.minZoom = 0.38;
+    this.minZoom = 0.28;
     this.maxZoom = 1.8;
     
     // Pan speeds
@@ -409,6 +409,7 @@ class GameRenderer {
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = .036;
     
     this.scene.add(this.sunLight);
 
@@ -451,6 +452,14 @@ class GameRenderer {
     
     // Keep sun shadow camera centered on the active viewport
     if (this.sunLight) {
+      // Reserve the full shadow map for nearby detail when zoomed in.
+      const shadow = this.sunLight.shadow;
+      const extent = Math.ceil(76 * Math.min(1,this.zoomLevel) / 4) * 4;
+      if (extent !== shadow.camera.right) {
+        Object.assign(shadow.camera,{left:-extent,right:extent,top:extent,bottom:-extent});
+        shadow.camera.updateProjectionMatrix();
+        shadow.bias = -.0005 * extent / 76;
+      }
       this.sunLight.position.set(this.targetPos.x + 80, 100, this.targetPos.z + 60);
       this.sunLight.target.position.set(this.targetPos.x, 0, this.targetPos.z);
       this.sunLight.target.updateMatrixWorld();

@@ -2,58 +2,195 @@
 // Command & Conquer RTS - Procedural 3D Building Models
 // ==========================================================================
 
+// A drawing kit for the industrial buildings. Solid parts are batched by
+// ModelGeometry.finish. Sloped plinths, roof eaves and glazing use the same
+// eight-sided floor plan so their seams meet around corners.
+class BuildingAssembly {
+  constructor(root, colors) {
+    this.root = root;
+    this.c = colors;
+    this.iron = 0x303b44;
+    this.dark = 0x121e26;
+    this.silver = 0xbec6c3;
+    this.cement = 0x949389;
+    this.gold = 0xf6ad3d;
+    this.materials = new Map();
+  }
+
+  add(color, geometry, kind = 'steel') {
+    let material = color;
+    if (typeof color === 'number') {
+      const key = color + kind;
+      if (!this.materials.has(key)) {
+        const m = new THREE.MeshLambertMaterial({color});
+        m.name = kind;
+        this.materials.set(key,m);
+      }
+      material = this.materials.get(key);
+    }
+    const part = new THREE.Mesh(geometry,material);
+    this.root.add(part);
+    return part;
+  }
+
+  bar(color, x,y,z, w,h,d, rx=0,ry=0,rz=0) {
+    const part = this.add(color,new THREE.BoxGeometry(w,h,d));
+    part.position.set(x,y,z);
+    part.rotation.set(rx,ry,rz);
+    return part;
+  }
+
+  // Positive setback narrows the top face. Negative creates a cantilever.
+  deck(color, x,y,z, w,h,d, cut, setback=0, kind) {
+    const p = [], a=w/2, b=d/2;
+    const ring = (a,b,y) => {
+      const r = Math.min(cut,a*.96,b*.96);
+      return [[-a+r,y,b],[a-r,y,b],[a,y,b-r],[a,y,-b+r],
+        [a-r,y,-b],[-a+r,y,-b],[-a,y,-b+r],[-a,y,b-r]];
+    };
+    const lower = ring(a,b,-h/2), upper = ring(a-setback,b-setback,h/2);
+    for (let i=0; i<8; i++) {
+      const n = (i+1)%8;
+      p.push(...lower[i],...lower[n],...upper[i], ...upper[i],...lower[n],...upper[n]);
+      if (i>0 && i<7) p.push(...upper[0],...upper[i],...upper[n], ...lower[0],...lower[n],...lower[i]);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(p,3));
+    geo.computeVertexNormals();
+    return this.add(color,geo.translate(x,y,z),kind);
+  }
+
+  drum(color, x,y,z, radius,height,top=radius, segments=20, kind) {
+    return this.add(color,new THREE.CylinderGeometry(top,radius,height,segments).translate(x,y,z),kind);
+  }
+
+  rim(color, x,y,z, radius,thickness, count=24) {
+    return this.add(color,new THREE.TorusGeometry(radius,thickness,5,count)
+      .rotateX(Math.PI/2).translate(x,y,z),'alloy');
+  }
+
+  rod(color, start,end, radius=.036) {
+    const a = new THREE.Vector3(...start), b = new THREE.Vector3(...end);
+    const axis = b.clone().sub(a);
+    const part = this.add(color, new THREE.CylinderGeometry(radius,radius,axis.length(),6), 'alloy');
+    part.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),axis.normalize());
+    part.position.lerpVectors(a,b,.5);
+    return part;
+  }
+
+  // Short bends with a real elbow radius, separated by straight runs.
+  pipe(color, radius, points) {
+    const path = new THREE.CurvePath();
+    const v = points.map(pt => new THREE.Vector3(...pt));
+    let last = v[0];
+    for (let i=1; i<v.length-1; i++) {
+      const r = Math.min(radius*2.2,v[i].distanceTo(v[i-1])*.45,v[i].distanceTo(v[i+1])*.45);
+      const a = v[i].clone().lerp(v[i-1],r/v[i].distanceTo(v[i-1]));
+      const b = v[i].clone().lerp(v[i+1],r/v[i].distanceTo(v[i+1]));
+      path.add(new THREE.LineCurve3(last,a));
+      path.add(new THREE.QuadraticBezierCurve3(a,v[i],b));
+      last = b;
+    }
+    path.add(new THREE.LineCurve3(last,v[v.length-1]));
+    this.add(color,new THREE.TubeGeometry(path,points.length*4,radius,8,false),'alloy');
+  }
+
+  rail(x,y,z, length) {
+    const n = Math.ceil(length/.86);
+    const bars = [[length,.042,.042,x,y+.38,z],[length,.027,.027,x,y+.19,z]];
+    for(let i=0; i<=n; i++) bars.push([.045,.41,.045,x+length*(i/n-.5),y+.18,z]);
+    this.add(this.gold,ModelGeometry.boxes(bars));
+  }
+
+  gallery(x,y,z,radius, count=16, open=false) {
+    const arc = open ? Math.PI*2-.711 : Math.PI*2, start = open ? .081 : 0;
+    for (const [color,h,r] of [[this.gold,.36,.028],[this.iron,.17,.024]]) {
+      this.add(color,new THREE.TorusGeometry(radius,r,5,count,arc)
+        .rotateX(Math.PI/2).rotateY(-start).translate(x,y+h,z),'alloy');
+    }
+    for (let i=0; i<count+(open?1:0); i++) {
+      const angle = start+arc*i/count;
+      this.bar(this.iron,x+radius*Math.cos(angle),y+.16,z+radius*Math.sin(angle),.048,.42,.048);
+    }
+  }
+
+  ladder(x,y,z, height, angle = 0) {
+    const bars = [];
+    for (const s of [-1,1]) {
+      bars.push([.054,height,.065,.24*s,height/2,0]);
+      for(let h=.156;h<height-.44;h+=1.143) bars.push([.052,.054,.5,.24*s,h,-.25]);
+      bars.push([.052,.054,.267,.24*s,height-.38,-.133]);
+    }
+    for (let i=.12; i<height; i+=.2) bars.push([.48,.035,.043,0,i,0]);
+    this.add(this.gold,ModelGeometry.boxes(bars).rotateY(angle).translate(x,y,z));
+  }
+
+  stripe(x,y,z,width) {
+    this.bar(this.dark,x,y,z,width,.21,.09);
+    const stripes = [];
+    for(let i=.16;i<width-.09;i+=.32) stripes.push([.15,.21,.023,x-width/2+i,y,z+.052,0,0,-.48]);
+    this.add(this.gold,ModelGeometry.boxes(stripes));
+  }
+
+  lights(boxes, color=0xffcc78) {
+    return this.add(new THREE.MeshBasicMaterial({color}), ModelGeometry.boxes(boxes));
+  }
+
+  glass() {
+    return new THREE.MeshPhongMaterial({name:'glass',color:0x2c6377,emissive:0x102f40,specular:0xc7ecff,shininess:90});
+  }
+}
+
 class BuildingModels {
   static playerTeam = 'blue';
 
   static addFan(group, x, y, z, radius) {
     const blades = [];
-    for (let i = 0; i < 3; i++) blades.push([radius*1.92,.075,radius*.29,0,0,0,.2,i*Math.PI/3]);
+    for (let i = 0; i < 7; i++) blades.push(new THREE.BoxGeometry(radius*.77,.06,radius*.25)
+      .rotateX(.38).rotateY(.1).translate(radius*.57,0,0).rotateY(i*Math.PI*2/7));
     const fan = new THREE.Mesh(ModelGeometry.merge([
-      ModelGeometry.boxes(blades),new THREE.CylinderGeometry(radius*.27,radius*.31,.19,8)
-    ]), new THREE.MeshLambertMaterial({color:0x9aa8a9}));
+      ...blades,new THREE.CylinderGeometry(radius*.16,radius*.23,.18,12)
+    ]), new THREE.MeshLambertMaterial({color:0xacb9bc}));
     fan.position.set(x, y, z);
     group.add(fan);
     (group.userData.fans ||= []).push(fan);
   }
 
   static addFoundation(group, c) {
-    const radius = group.userData.footprint.w - .13;
-    const plinth = ModelGeometry.taperedBox(radius*2,.6,radius*2,.13).translate(0,-.04,0);
-    const lugs = [], caution = [];
-    for (const x of [-1,1]) {
-      for (const z of [-1,1]) {
-        const dx = x * (radius - .31), dz = z * (radius - .31);
-        lugs.push([.58,.7,.58,dx,.32,dz]);
-        caution.push([.46,.08,.15,dx,.69,dz,0,.48]);
+    const r = group.userData.footprint.w - .06;
+    const a = new BuildingAssembly(group,c);
+    a.deck(a.iron,0,.045,0,2*r,.42,2*r,.46,.08);
+    a.deck(0x798086,0,.29,0,2*r-.13,.13,2*r-.13,.44,.035,'concrete');
+    for(const s of [-1,1]) {
+      for(const k of [-1,1]) {
+        const x=s*(r-.49), z=k*(r-.49);
+        a.deck(a.iron,x,.4,z,.54,.15,.54,.1,.04);
+        a.bar(a.gold,x,.48,z,.37,.023,.102,0,s*k*.78);
       }
     }
-    group.add(new THREE.Mesh(ModelGeometry.merge([plinth, ModelGeometry.boxes(lugs)]),
-      new THREE.MeshLambertMaterial({color:c.steel})));
-    group.add(new THREE.Mesh(ModelGeometry.boxes(caution), new THREE.MeshLambertMaterial({color:0xffb32a})));
   }
 
   static createDish(radius, depth) {
     const dish = new THREE.Group();
-    const bowlMat = new THREE.MeshLambertMaterial({ color: 0x939ea2, side: THREE.DoubleSide });
-    const frameMat = new THREE.MeshLambertMaterial({ color: 0x35434b });
-    const profile = [[0, 0], [radius * .25, depth * .04], [radius * .6, depth * .3], [radius, depth]];
-    const bowl = new THREE.Mesh(new THREE.LatheGeometry(profile.map(p => new THREE.Vector2(p[0], p[1])), 16), bowlMat);
+    const a = new BuildingAssembly(dish);
+    const profile = [];
+    for(let i=0;i<=8;i++) profile.push(new THREE.Vector2(radius*i/8,depth*(i/8)**2));
+    const bowl = a.add(new THREE.MeshPhongMaterial({color:0xd3d5c5,side:THREE.DoubleSide,shininess:18}),
+      new THREE.LatheGeometry(profile,32));
     bowl.castShadow = true;
-    dish.add(bowl);
-    const rim = new THREE.TorusGeometry(radius, .055, 4, 16).rotateX(Math.PI / 2).translate(0, depth, 0);
-    const feed = new THREE.CylinderGeometry(.055, .08, depth + .5, 6).translate(0, (depth + .5) / 2, 0);
-    const supports = [rim, feed];
-    const span = radius * .84;
-    for (let i = 0; i < 3; i++) {
-      const strut = new THREE.CylinderGeometry(.025,.04,Math.hypot(span,.6),5)
-        .rotateZ(Math.atan2(span,.6)).translate(span*.5,depth+.2,0)
-        .rotateY(i * Math.PI*2/3);
-      supports.push(strut);
+    a.rim(a.iron,0,depth,0,radius,.045,32);
+    for(let i=0;i<12;i++) {
+      const theta = Math.PI*i/6;
+      const x = radius*Math.cos(theta), z = radius*Math.sin(theta);
+      a.rod(0x656e73,[x*.985,depth-.033,z*.985],[x*.65,depth*.362-.037,z*.65],.021);
+      a.rod(0x656e73,[x*.65,depth*.362-.037,z*.65],[x*.22,-.055,z*.22],.021);
+      if(i%4===0) a.rod(a.iron,[x*.87,depth*.76,z*.87],[0,depth+.57,0],.028);
     }
-    dish.add(new THREE.Mesh(ModelGeometry.merge(supports), frameMat),
-      new THREE.Mesh(new THREE.CylinderGeometry(.102,.125,.14,6).translate(0,depth+.52,0),
-        new THREE.MeshLambertMaterial({color:0xe98d26})));
-    dish.rotation.x = .4;
+    a.drum(a.iron,0,-.204,0,.154,.314,radius*.244);
+    a.drum(0x959c95,0,.016,0,radius*.192,.082,radius*.18);
+    a.drum(a.gold,0,depth+.52,0,.156,.19,.114,12);
+    a.drum(a.iron,0,depth+.64,0,.092,.07,.092,12);
+    dish.rotation.x = .56;
     return dish;
   }
 
@@ -82,165 +219,175 @@ class BuildingModels {
   static createCommandCenter(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
+    const a = new BuildingAssembly(group,c);
+    group.userData.footprint = {w:4,h:4};
 
-    // The command centre is deliberately mostly neutral.  At RTS distance the
-    // team colour reads as an ownership marker, while the building reads as a
-    // heavy command structure rather than a stack of bright team-colour boxes.
-    const concreteMat = new THREE.MeshLambertMaterial({ color: 0x59646a });
-    const armorMat = new THREE.MeshLambertMaterial({ color: 0x364249 });
-    const steelMat = new THREE.MeshLambertMaterial({ color: c.steel });
-    const trimMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const lightTrimMat = new THREE.MeshLambertMaterial({ color: c.secondary });
-    const glassMat = new THREE.MeshPhongMaterial({color:0x346276, emissive:0x153343, shininess:65});
-
-    // Main Bunker Base
-    const baseGeo = ModelGeometry.taperedBox(7.4, 1.4, 7.4, .26);
-    const base = new THREE.Mesh(baseGeo, concreteMat);
-    base.position.set(0, 0.7, 0);
-    base.receiveShadow = true;
-    base.castShadow = true;
-    group.add(base);
-
-    // Command Tower
-    const towerGeo = new THREE.BoxGeometry(4.0, 2.5, 4.0);
-    const tower = new THREE.Mesh(towerGeo, armorMat);
-    tower.position.set(0, 2.65, 0);
-    tower.castShadow = true;
-    group.add(tower);
-
-    // Recessed-looking side buttresses and a narrow command band make the
-    // silhouette legible from the game camera without changing its footprint.
-    const buttressGeo = new THREE.BoxGeometry(0.48, 2.0, 3.7);
-    [-2.35, 2.35].forEach((x) => {
-      const buttress = new THREE.Mesh(buttressGeo, steelMat);
-      buttress.position.set(x, 1.85, 0);
-      buttress.castShadow = true;
-      group.add(buttress);
-    });
-    const commandBand = new THREE.Mesh(new THREE.BoxGeometry(4.25, 0.22, 4.25), trimMat);
-    commandBand.position.set(0, 3.9, 0);
-    group.add(commandBand);
-
-    // Observation Control Deck
-    const deckGeo = new THREE.BoxGeometry(4.5, 0.8, 4.5);
-    const deck = new THREE.Mesh(deckGeo, glassMat);
-    deck.position.set(0, 4.2, 0);
-    group.add(deck);
-
-    const roofCap = new THREE.Mesh(ModelGeometry.taperedBox(4.92, .33, 4.92, .22), steelMat);
-    roofCap.position.set(0, 4.66, 0);
-    group.add(roofCap);
-
-    // Satellite Dish on Roof
-    const dishGroup = new THREE.Group();
-    dishGroup.position.set(0, 5.5, 0);
-    dishGroup.add(this.createDish(1.2, .45));
-    group.add(dishGroup);
-
-    // Blast Doors / Entry Ramp
-    const doorGeo = new THREE.BoxGeometry(2.4, 1.2, 0.2);
-    const door = new THREE.Mesh(doorGeo, steelMat);
-    door.position.set(0, 0.7, 3.52);
-    group.add(door);
-    const doorMark = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.04), lightTrimMat);
-    doorMark.position.set(0, 1.05, 3.64);
-    group.add(doorMark);
-
-    const ribs = [], panels = [], lights = [], trim = [];
-    for (const side of [-1,1]) {
-      panels.push([.85,1.05,5.6,side*2.98,1.8,0],[.65,.45,1.6,side*1.55,1.6,2.75],
-        [.34,.08,4.25,side*1.95,4.86,0],[.78,.45,1.76,side*2.9,2.5,1.83]);
-      ribs.push([.98,.18,5.75,side*2.98,2.31,0],[.8,1.17,1.1,side*2.75,2.37,-2.32]);
-      trim.push([.88,.14,1.83,side*2.9,2.74,1.83],[1.12,.09,.42,side*.48,4.87,1.65,0,side*.52]);
-      lights.push([2.92,.12,.09,0,4.13,side*2.255], [.18,.13,.17,side*2.9,2.88,-2.32]);
-      for (let i = -1; i <= 1; i++) ribs.push([.62,.09,.086,side*2.9,2.85,1.83+i*.29]);
-      for (let i = -2; i <= 2; i++) ribs.push([.18,.72,.13,side*2.25,4.21,i*.92]);
-      for (let i = -3; i <= 3; i++) {
-        ribs.push([.92,.12,.26,side*2.98,2.45,i*.38-.6]);
+    // Octagonal bunker with a cantilevered observation deck. Tapered walls,
+    // exposed ribs, a shaded window reveal and a white cap catch the sun.
+    a.deck(0x646e73,0,.82,-.16,7.5,1.15,6.86,.87,.32,'concrete');
+    a.deck(a.iron,0,1.29,-.32,6.97,.22,6.47,.84,.12);
+    a.deck(0x77848b,0,2.03,-.58,4.52,1.53,4.42,.92,.49,'concrete');
+    a.deck(a.dark,0,2.69,-.58,3.65,.65,3.65,.77);
+    a.deck(a.iron,0,3.14,-.54,3.71,.54,3.71,.92,-.67);
+    a.deck(c.primary,0,3.41,-.54,5.12,.17,5.12,1.12);
+    a.deck(a.dark,0,3.55,-.54,4.98,.14,4.98,1.06);
+    a.deck(a.glass(),0,3.99,-.54,4.64,.82,4.64,.97,-.18);
+    a.deck(a.iron,0,4.43,-.54,5.43,.18,5.43,1.16);
+    a.deck(0xc1c4b7,0,4.61,-.54,5.34,.22,5.34,1.16,.2);
+    a.deck(0x56626b,0,4.73,-.54,4.47,.074,4.47,1);
+    // Continuous mullions, including those at each diagonal bay.
+    const windows = [];
+    for(let i=0; i<4; i++) {
+      const theta = i*Math.PI/2;
+      for(let m=-2; m<=2; m++) {
+        const x=m*.705;
+        windows.push(new THREE.BoxGeometry(.087,.85,.105).rotateX(.21)
+          .translate(x,3.98,2.421).rotateY(theta).translate(0,0,-.54));
       }
-      for (let i = -2; i <= 2; i++) ribs.push([.12,.8,.1,i*.94,4.23,side*2.26]);
-      lights.push([.36,.16,.12,side*1.55,1.33,3.5],[.1,.12,4.5,side*2.23,4.08,0]);
+      windows.push(new THREE.BoxGeometry(.107,.85,.11).rotateX(.29)
+        .translate(0,3.98,2.735).rotateY(theta+Math.PI*.25).translate(0,0,-.54));
     }
-    ribs.push([.16,4.8,.16,-2.85,4.75,-1.95],[.09,2.9,.09,-2.42,4.6,-1.95]);
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(.2, 8, 6), new THREE.MeshBasicMaterial({color:0xff6346}));
-    beacon.position.set(-2.85,7.24,-1.95);
-    group.add(beacon, new THREE.Mesh(ModelGeometry.boxes(trim), new THREE.MeshLambertMaterial({color:0xc4c8bd})),
-      new THREE.Mesh(new THREE.CylinderGeometry(.58,.82,.3,12).translate(0,4.92,0), trimMat),
-      new THREE.Mesh(new THREE.CylinderGeometry(.26,.4,.51,10).translate(0,5.28,0), steelMat));
-    group.add(new THREE.Mesh(ModelGeometry.boxes(ribs), steelMat),
-      new THREE.Mesh(ModelGeometry.boxes(panels), trimMat),
-      new THREE.Mesh(ModelGeometry.boxes(lights), new THREE.MeshBasicMaterial({color:0xffc158})));
-    const apron = new THREE.Mesh(ModelGeometry.boxes([[2.5,.1,1.5,0,.27,4.1],[2.5,.12,.14,0,.32,4.7]]), steelMat);
-    group.add(apron);
+    a.add(a.iron,ModelGeometry.merge(windows));
+    const lamps = [];
+    for(const s of [-1,1]) {
+      // Splayed support legs reach up to the command bridge.
+      a.rod(a.silver,[s*1.19,1.38,1.87],[s*1.88,3.38,1.06],.157);
+      a.rod(a.iron,[s*1.27,1.36,1.72],[s*1.99,3.38,1.06],.161);
+      a.pipe(0xadb6ae,.096,[[s*1.19,2.13,1.15],[s*1.62,2.13,2.14],
+        [s*1.62,.76,2.88],[s*1.1,.76,3]]);
+      // Low flanking engine pods with blue/red armour, louvres and ducts.
+      const x = s*2.86;
+      a.deck(0x646e75,x,1.57,-.28,1.57,1.53,5.62,.51,.15,'concrete');
+      a.deck(a.iron,x,2.29,-.28,1.42,.25,5.41,.38,.07);
+      a.deck(c.primary,x,2.47,1.25,1.27,.49,2.17,.3,.095);
+      a.deck(a.dark,x,2.729,1.25,.82,.043,1.22,.14);
+      for(let i=-2; i<=2; i++) a.bar(0x798489,x,2.767,1.25+i*.216,.75,.062,.111,-.21);
+      for(let i=-3; i<=3; i++) a.bar(a.iron,3.546*s,1.65,i*.58-.25,.15,.98,.12,0,0,s*.098);
+      for(const z of [-.56,-1.694]) {
+        a.drum(a.dark,x,2.45,z,.54,.112);
+        a.rim(a.silver,x,2.56,z,.49,.055);
+        this.addFan(group,x,2.585,z,.435);
+      }
+      a.bar(c.primary,1.925*s,4.767,-.53,.29,.062,2.73);
+      a.bar(a.silver,x,1.83,2.458,.79,.32,.097);
+      lamps.push([.65,.105,.063,x,1.83,2.531],[.38,.116,.06,s*1.54,1.15,3.24]);
+      // Roof insignia and the edge of the entry ramp.
+      a.bar(0xe0dbca,s*.405,4.786,1.04,.98,.036,.27,0,s*.53);
+      a.bar(a.iron,s*1.3,.53,3.53,.13,.41,1.08);
+    }
+    // Secondary service deck with equipment hatch and rooftop ventilation.
+    a.deck(0x29353d,-1.02,4.86,-.53,1.1,.19,2.15,.2);
+    for(let i=-3;i<=3;i++) a.bar(0x98a3a2,-1.02,4.978,-.53+i*.257,.87,.075,.127);
+    a.rail(0,4.75,-2.56,2.39);
+    // Inset shutter with ribbing, concrete piers and a louvred canopy.
+    a.deck(a.cement,0,1.21,2.17,3.77,1.67,2.28,.39,.2,'concrete');
+    a.bar(a.dark,0,1.14,3.297,2.69,1.62,.23);
+    for(let i=0;i<9;i++) a.bar(0x566772,0,.535+i*.154,3.426,2.3,.127,.082);
+    a.deck(c.primary,0,1.995,2.47,3.91,.31,2.35,.34,.115);
+    a.deck(a.iron,0,2.169,2.231,2.255,.105,1.591,.199,.046);
+    for(let i=-4; i<=4; i++) a.bar(0x77888a,i*.216,2.241,2.231,.132,.097,1.226,0,0,.138);
+    for(const s of [-1,1]) {
+      a.bar(a.silver,s*.231,2.17,3.291,.557,.067,.134,0,s*.492);
+      a.bar(0xebe6d6,s*.69,3.565,1.963,.757,.048,.071);
+    }
+    a.stripe(0,1.764,3.519,2.65);
+    for(let i=0;i<3;i++) a.bar(0x96978d,0,.43-.11*i,3.535+i*.23,2.45,.147,.25);
+    a.lights(lamps);
 
-    group.userData = { footprint: { w: 4, h: 4 }, rotatingPart: dishGroup, beacon };
+    // Balanced dish on an offset gimbal. The antenna leaves the dish's
+    // full swept volume free, even when lowered towards the horizon.
+    const dish = new THREE.Group();
+    dish.position.set(.63,5.49,-.72);
+    const bowl = this.createDish(1.32,.5);
+    dish.add(bowl);
+    group.add(dish);
+    a.drum(c.primary,.63,4.92,-.72,.82,.28,.61);
+    a.drum(a.iron,.63,5.116,-.72,.45,.291,.171);
+    a.add(a.iron,new THREE.SphereGeometry(.185,12,8).translate(.63,5.231,-.72));
+    this.addAntenna(a,-2.84,2.42,-2.68,4.96);
+    Object.assign(group.userData,{rotatingPart:dish,bowl});
     return group;
+  }
+
+  static addAntenna(a,x,y,z,height) {
+    a.drum(a.iron,x,y+.2,z,.4,.5,.32,12);
+    const point = (i,t) => {
+      const angle = i*Math.PI*2/3, r = .28-.18*t;
+      return [x+r*Math.cos(angle),y+t*height*.8,z+r*Math.sin(angle)];
+    };
+    for(let i=0;i<3;i++) {
+      a.rod(a.silver,point(i,0),point(i,1),.045);
+      for(let j=0;j<6;j++) {
+        a.rod(a.iron,point(i+(j%2),j/6),point(i+1-(j%2),(j+1)/6),.031);
+      }
+    }
+    a.drum(a.iron,x,y+height*.89,z,.093,.25*height,.046,8);
+    const beacon = a.add(new THREE.MeshBasicMaterial({color:0xff6139}),new THREE.SphereGeometry(.135,10,6));
+    beacon.position.set(x,y+height,z);
+    a.root.userData.beacon = beacon;
   }
 
   // --- 2. Power Supply (Power Plant) ---
   static createPowerPlant(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
-
-    const concreteMat = new THREE.MeshLambertMaterial({ color: c.concrete });
-    const armorMat = new THREE.MeshLambertMaterial({ color: 0xa4a49a });
-    const teamMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const steelMat = new THREE.MeshLambertMaterial({ color: 0x222222 });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0x33ff66 });
-
-    // Foundation
-    const baseGeo = new THREE.BoxGeometry(5.2, 0.8, 5.2);
-    const base = new THREE.Mesh(baseGeo, concreteMat);
-    base.position.set(0, 0.4, 0);
-    group.add(base);
-
-    // Dual Hyperbolic Cooling Towers
-    const towerGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(1.15, -1.9), new THREE.Vector2(1.02, -1.3),
-      new THREE.Vector2(.76, .2), new THREE.Vector2(.9, 1.3), new THREE.Vector2(1.05, 1.9)
-    ], 16);
-    const leftTower = new THREE.Mesh(towerGeo, armorMat);
-    leftTower.position.set(-1.4, 2.7, 0);
-    leftTower.castShadow = true;
-    const rightTower = new THREE.Mesh(towerGeo, armorMat);
-    rightTower.position.set(1.4, 2.7, 0);
-    rightTower.castShadow = true;
-    group.add(leftTower, rightTower);
-
-    // Glowing Power Coils / Reactor Core
-    const coilGeo = new THREE.TorusGeometry(.91, .055, 4, 16);
-    coilGeo.rotateX(Math.PI / 2);
-    const coil1 = new THREE.Mesh(coilGeo, glowMat);
-    coil1.position.set(-1.4, 4.0, 0);
-    const coil2 = new THREE.Mesh(coilGeo, glowMat);
-    coil2.position.set(1.4, 4.0, 0);
-    group.add(coil1, coil2);
-
-    // Generator Turbines
-    const genGeo = new THREE.BoxGeometry(1.4, 1.2, 2.4);
-    const gen = new THREE.Mesh(genGeo, steelMat);
-    gen.position.set(0, 1.2, 0);
-    group.add(gen);
-    const rims = [], mouths = [], bands = [];
-    [-1.4, 1.4].forEach(x => {
-      rims.push(new THREE.TorusGeometry(1.05, .09, 4, 16).rotateX(Math.PI / 2).translate(x, 4.6, 0));
-      mouths.push(new THREE.CylinderGeometry(1, 1, .08, 16).translate(x, 4.35, 0));
-      bands.push(new THREE.CylinderGeometry(1.16, 1.16, .25, 16).translate(x, 1.03, 0));
-      bands.push(new THREE.CylinderGeometry(1.038,.96,.29,16).translate(x,4.26,0));
-      for (const z of [-1.7,1.7]) {
-        mouths.push(new THREE.BoxGeometry(1.7,.67,1.05).translate(x,1.08,z));
-        for (let i = -2; i <= 2; i++) bands.push(new THREE.BoxGeometry(.13,.22,1.04).translate(x+i*.28,1.45,z));
+    const a = new BuildingAssembly(group,c);
+    const coils = [];
+    group.userData = { footprint:{w:3,h:3}, coils };
+    const z = -.72;
+    const profile = [];
+    for(let i=0; i<=14; i++) {
+      const t=i/14;
+      const r=.747*Math.sqrt(1 + 4.1*(t-.6)**2);
+      profile.push(new THREE.Vector2(r,1.09+3.69*t));
+    }
+    for(const s of [-1,1]) {
+      const x=s*1.32;
+      // Open truss intake underneath the concrete cooling shell.
+      a.drum(a.iron,x,.49,z,1.27,.31,1.19,24);
+      a.drum(a.dark,x,.87,z,.75,.55);
+      const pt=(angle,y)=>[x+1.115*Math.cos(angle),y,z+1.115*Math.sin(angle)];
+      for(let i=0;i<24;i++) {
+        a.rod(a.silver,pt(i*Math.PI/12,i%2?.63:1.095),
+          pt((i+1)*Math.PI/12,i%2?1.095:.63),.059);
       }
-    });
-    group.add(new THREE.Mesh(ModelGeometry.merge(rims), teamMat));
-    group.add(new THREE.Mesh(ModelGeometry.merge(mouths), steelMat));
-    group.add(new THREE.Mesh(ModelGeometry.merge(bands), teamMat));
-    group.add(new THREE.Mesh(ModelGeometry.boxes([
-      [.13, .05, 1.9, -.42, 1.83, 0], [.13, .05, 1.9, 0, 1.83, 0], [.13, .05, 1.9, .42, 1.83, 0]
-    ]), armorMat));
+      a.add(0xc1bfac,new THREE.LatheGeometry(profile,32).translate(x,0,z),'concrete');
+      a.drum(a.iron,x,1.132,z,1.205,.132,1.196,32);
+      a.drum(c.primary,x,1.326,z,1.16,.28,1.09,32);
+      a.drum(c.primary,x,4.46,z,.871,.296,.924,32);
+      a.drum(a.iron,x,4.59,z,.966,.098,.97,32);
+      a.drum(a.dark,x,4.7,z,.95,.09,.951,32);
+      a.rim(a.silver,x,4.795,z,.959,.074,32);
+      a.gallery(x,4.645,z,.962,12);
+      this.addFan(group,x,4.825,z,.86);
+      const coil = a.add(new THREE.MeshBasicMaterial({color:0x95fbe1}),
+        new THREE.TorusGeometry(.864,.043,6,32).rotateX(Math.PI/2));
+      coil.position.set(x,4.287,z);
+      coils.push(coil);
 
-    group.userData = { footprint: { w: 3, h: 3 }, coils: [coil1, coil2] };
-    for (const x of [-1.4,1.4]) this.addFan(group,x,4.48,0,.9);
+      // Turbine hall. Bright service pipes and steel expansion sleeves.
+      for(const dx of [-.37,.37]) {
+        const px = x+dx;
+        a.pipe(dx<0?0xe49b44:0xc8c6b4,.133,[[px,1.62,z+.51],[px,1.62,.77],
+          [px,2.056,1.1],[px,2.056,1.72],[px,1.41,1.72]]);
+        for(const pz of [1.29,1.52]) {
+          a.add(a.iron,new THREE.CylinderGeometry(.168,.168,.083,12).rotateX(Math.PI/2).translate(px,2.056,pz));
+        }
+      }
+      a.deck(0x757d7c,x,.97,1.693,2.48,1.285,1.702,.23,.095);
+      a.deck(c.primary,x,1.573,1.693,2.36,.161,1.64,.23,.042);
+      a.bar(a.dark,x,1.002,2.53,1.708,.788,.098);
+      for(let i=-4;i<=4;i++) a.bar(0x949d9b,x+i*.177,1.002,2.597,.078,.7,.115,0,.28);
+      a.stripe(x,.555,2.587,1.84);
+      a.rail(x,1.658,2.293,1.79);
+      for(let i=0; i<5; i++) a.bar(a.iron,s*2.517,1.051,1.18+i*.232,.11,.784,.097);
+    }
+    a.deck(a.iron,0,1.277,1.44,.785,1.84,1.99,.141);
+    a.deck(a.dark,0,2.216,1.44,.609,.067,1.425,.131);
+    for(let i=-3;i<=3;i++) a.bar(0x98a3a2,0,2.25,1.44+i*.167,.483,.078,.081);
+    a.bar(0x718485,0,1.104,2.45,.543,.785,.068);
+    a.stripe(0,.742,2.496,.51);
+    a.lights([[.38,.112,.058,0,1.923,2.467],[.38,.112,.058,0,1.703,2.467]],0x8dfce6);
     return group;
   }
 
@@ -248,43 +395,26 @@ class BuildingModels {
   static createEnergyStorage(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
-
-    const baseGeo = new THREE.BoxGeometry(4.0, 0.6, 4.0);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.3, 0);
-    group.add(base);
-
-    // 4 High-Capacity Battery Cells with Charge Level Bars
-    const cellGeo = new THREE.CylinderGeometry(0.65, 0.65, 2.6, 12);
-    const cellMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const chargeMat = new THREE.MeshBasicMaterial({ color: 0x00e676 });
-
-    const positions = [
-      [-1.0, 1.6, -1.0],
-      [1.0, 1.6, -1.0],
-      [-1.0, 1.6, 1.0],
-      [1.0, 1.6, 1.0]
-    ];
-
-    positions.forEach(pos => {
-      const cell = new THREE.Mesh(cellGeo, cellMat);
-      cell.position.set(pos[0], pos[1], pos[2]);
-      cell.castShadow = true;
-      group.add(cell);
-
-      // Charge strip
-      const stripGeo = new THREE.BoxGeometry(0.1, 1.8, 0.3);
-      const strip = new THREE.Mesh(stripGeo, chargeMat);
-      strip.position.set(pos[0], pos[1], pos[2] + 0.6);
-      group.add(strip);
-      group.add(new THREE.Mesh(ModelGeometry.merge([
-        new THREE.CylinderGeometry(.55,.72,.21,12).translate(pos[0],2.96,pos[2]),
-        new THREE.CylinderGeometry(.71,.78,.3,12).translate(pos[0],.74,pos[2])
-      ]), new THREE.MeshLambertMaterial({color:c.steel})),
-      new THREE.Mesh(new THREE.CylinderGeometry(.38,.39,.05,12).translate(pos[0],3.08,pos[2]), chargeMat));
-    });
-
-    group.userData = { footprint: { w: 2, h: 2 } };
+    const a = new BuildingAssembly(group,c);
+    group.userData.footprint = { w:2,h:2 };
+    const cells = [];
+    for(const x of [-.91,.91]) {
+      for(const z of [-.91,.91]) {
+        a.drum(a.iron,x,.633,z,.824,.55,.71);
+        a.drum(c.primary,x,1.691,z,.683,1.795);
+        a.drum(a.silver,x,2.712,z,.735,.32,.515,24,'alloy');
+        a.drum(a.dark,x,2.924,z,.49,.146,.43);
+        for(const y of [.936,1.047,2.32,2.428]) a.rim(a.iron,x,y,z,.685,.05);
+        for(let i=0; i<6; i++) {
+          const t=i*Math.PI/3;
+          a.bar(a.silver,x+.681*Math.sin(t),1.7,z+.681*Math.cos(t),.124,1.206,.065,0,t);
+        }
+        a.bar(a.dark,x,1.69,z+.728,.31,1.216,.077);
+        for(let i=0;i<5;i++) cells.push([.218,.124,.039,x,1.255+i*.215,z+.774]);
+      }
+      a.pipe(0xc08957,.087,[[x,2.906,-.91],[x,3.285,-.91],[x,3.285,.91],[x,2.906,.91]]);
+    }
+    group.userData.charge = a.lights(cells,0x83f5c5);
     return group;
   }
 
@@ -292,88 +422,87 @@ class BuildingModels {
   static createOreRefinery(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
-
-    const concreteMat = new THREE.MeshLambertMaterial({ color: c.concrete });
-    const armorMat = new THREE.MeshLambertMaterial({ color: 0x727971 });
-    const teamMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const steelMat = new THREE.MeshLambertMaterial({ color: 0x272b2e });
-    const goldMat = new THREE.MeshStandardMaterial({
-      color: 0xffcc00,
-      emissive: 0xaa7700,
-      emissiveIntensity: 0.12, side: THREE.DoubleSide
-    });
-
-    // Base Pad
-    const baseGeo = new THREE.BoxGeometry(7.5, 0.6, 7.5);
-    const base = new THREE.Mesh(baseGeo, concreteMat);
-    base.position.set(0, 0.3, 0);
-    group.add(base);
-
-    // Main Smelter Silo
-    const siloGeo = new THREE.CylinderGeometry(2.0, 2.2, 4.2, 16);
-    const silo = new THREE.Mesh(siloGeo, armorMat);
-    silo.position.set(-1.4, 2.7, -1.2);
-    silo.castShadow = true;
-    group.add(silo);
-
-    // Smokestacks
-    const stackGeo = new THREE.CylinderGeometry(0.35, 0.45, 5.4, 8);
-    const stack1 = new THREE.Mesh(stackGeo, steelMat);
-    stack1.position.set(-2.4, 3.3, 1.4);
-    const stack2 = new THREE.Mesh(stackGeo, steelMat);
-    stack2.position.set(-1.2, 3.3, 1.8);
-    group.add(stack1, stack2);
-
-    // Harvester Unloading Ramp / Dock Bay (Right side)
-    const rampGeo = new THREE.BoxGeometry(3.2, 0.4, 4.5);
-    rampGeo.rotateX(0.08);
-    const ramp = new THREE.Mesh(rampGeo, steelMat);
-    ramp.position.set(2.0, 0.35, 0.2);
-    group.add(ramp);
-
-    // Ore Hopper Intake Funnel
-    const hopperGeo = new THREE.CylinderGeometry(1.6, 0.6, 1.8, 8, 1, true);
-    const hopper = new THREE.Mesh(hopperGeo, goldMat);
-    hopper.position.set(2.0, 1.6, -1.8);
-    group.add(hopper);
-    const roof = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 2.02, .35, 16), steelMat);
-    roof.position.set(-1.4, 4.95, -1.2);
-    roof.castShadow = true;
-    group.add(roof);
-    group.add(new THREE.Mesh(ModelGeometry.merge([
-      new THREE.CylinderGeometry(2.035, 2.05, .3, 16).translate(-1.4, 4.45, -1.2),
-      new THREE.TorusGeometry(1.6, .1, 4, 8).rotateX(Math.PI / 2).translate(2, 2.5, -1.8)
-    ]), teamMat));
-    group.add(new THREE.Mesh(ModelGeometry.merge([
-      new THREE.CylinderGeometry(.18, .18, 2.6, 8).rotateZ(Math.PI / 2).translate(.65, 2.4, -1.8),
-      new THREE.CylinderGeometry(.38, .38, .16, 8).translate(-2.4, 6.0, 1.4),
-      new THREE.CylinderGeometry(.38, .38, .16, 8).translate(-1.2, 6.0, 1.8)
-    ]), armorMat));
-    const dockMarks = [[.16, .05, 3.5, .66, .69, .35], [.16, .05, 3.5, 3.32, .69, .35]];
-    for (let i = 0; i < 5; i++) dockMarks.push([.27, .04, .55, 1.0 + i * .5, .63, 1.88, 0, .4]);
-    group.add(new THREE.Mesh(ModelGeometry.boxes(dockMarks), goldMat));
-
-    const piping = [], bands = [];
-    for (const stack of [stack1,stack2]) {
-      const {x,z} = stack.position;
-      for (const y of [4.7,5.48]) bands.push(new THREE.CylinderGeometry(.39,.405,.32,8).translate(x,y,z));
-      piping.push(new THREE.CylinderGeometry(.27,.27,.08,8).translate(x,6.1,z));
-    }
-    for (const y of [1.1,3.08,5.18]) {
-      const r = y < 4 ? 2.25 - y*.04 : 1.08;
-      piping.push(new THREE.TorusGeometry(r,.083,4,16).rotateX(Math.PI/2).translate(-1.4,y,-1.2));
-    }
-    piping.push(new THREE.CylinderGeometry(.86,.86,.16,12).translate(-1.4,5.18,-1.2));
-    for (const x of [-.45,.18]) piping.push(new THREE.CylinderGeometry(.115,.115,2.75,8).rotateX(Math.PI/2).translate(x,1.18,1.97));
-    group.add(new THREE.Mesh(ModelGeometry.merge(piping),steelMat),
-      new THREE.Mesh(ModelGeometry.merge(bands),new THREE.MeshLambertMaterial({color:0xff782b})));
-
+    const a = new BuildingAssembly(group,c);
     group.userData = {
-      footprint: { w: 4, h: 4 },
-      dockPos: new THREE.Vector3(2.0, 0, 0.2), // Unload point for harvesters
-      stacks: [stack1.position, stack2.position]
+      footprint:{w:4,h:4}, dockPos:new THREE.Vector3(2.0,0,.2),
+      stacks:[], conveyor:[]
     };
-    this.addFan(group,-1.4,5.35,-1.2,.79);
+
+    // Smelter tank, roof plating and maintenance catwalk.
+    const x = -1.48, z = -1.49;
+    a.drum(a.iron,x,.782,z,2.028,.951,1.767,32);
+    a.drum(0xa89375,x,2.632,z,1.75,3.047,1.668,32,'alloy');
+    a.drum(c.primary,x,3.853,z,1.697,.434,1.693,32);
+    for(const y of [1.276,2.426,3.546]) a.rim(a.iron,x,y,z,1.779-y*.026,.075,32);
+    a.drum(a.iron,x,4.159,z,1.985,.185,1.985,32);
+    a.gallery(x,4.255,z,1.89,24,true);
+    a.drum(0xb8b9ad,x,4.425,z,1.449,.375,.93,24,'alloy');
+    a.drum(a.dark,x,4.665,z,.885,.137);
+    a.rim(c.primary,x,4.769,z,.851,.077);
+    this.addFan(group,x,4.775,z,.777);
+    a.ladder(-3.11,.355,-.118,4.325,-.868);
+
+    // Flue gas returns lead into two ringed stacks with separate plume origins.
+    const pipes = [[-2.419,1.935,6.06],[-1.04,1.548,5.19]];
+    for(const [px,pz,h] of pipes) {
+      a.drum(a.iron,px,1.005,pz,.635,1.546,.581,16);
+      a.drum(0x726859,px,(h+1.51)/2,pz,.493,h-1.51,.328,20,'alloy');
+      a.pipe(0xb6aa93,.226,[[px,3.032,-.597],[px,3.032,pz-.433],[px,2.377,pz-.433],[px,2.377,pz]]);
+      for(const t of [.3,.89,1.48]) a.drum(t===.89?0xdcd6c3:0xc96431,px,h-t,pz,
+        .379+t*.041,.589,.353+t*.041);
+      a.rim(a.silver,px,h,pz,.342,.067);
+      a.drum(a.dark,px,h+.008,pz,.303,.064);
+      for(const y of [1.888,2.967,h-1.76]) a.rim(a.iron,px,y,pz,.505-(y-1.51)*.034,.056);
+      group.userData.stacks.push(new THREE.Vector3(px,h+.051,pz));
+    }
+    for(const px of [-.48,.085]) {
+      const pathZ = px<0?2.818:3.229, endX=px<0?-2.214:-2.624;
+      a.pipe(px<0?a.gold:a.silver,.157,[[px,2.142,-.985],[px,2.142,.761],
+        [px,1.175,.761],[px,1.175,pathZ],[endX,1.175,pathZ],[endX,1.175,1.935]]);
+      for (const dx of [-1.758,-1.21]) a.add(a.iron,new THREE.CylinderGeometry(.196,.196,.127,12)
+        .rotateZ(Math.PI/2).translate(dx,1.175,pathZ));
+    }
+    // Drive-on grated dock with a dark rubber lane and painted threshold.
+    a.deck(0x61707b,2,.445,.349,3.389,.298,6.916,.32,.068);
+    a.bar(a.dark,2,.613,1.497,2.536,.067,3.639);
+    for(let i=0;i<15;i++) a.bar(0x707679,2,.661,-.21+i*.236,2.428,.073,.102);
+    for(const px of [.547,3.453]) {
+      a.bar(a.gold,px,.607,1.443,.149,.093,4.053);
+      a.bar(a.iron,px,1.117,-.826,.266,1.107,2.138);
+      a.stripe(px,1.48,.248,.254);
+    }
+    a.stripe(2,.487,3.756,2.799);
+
+    // Flared intake hopper fed by a live inclined belt.
+    a.drum(a.iron,2,1.011,-1.984,.612,1.289,.736);
+    a.drum(0xab7444,2,2.038,-1.984,.668,1.282,1.484,12);
+    a.rim(a.gold,2,2.685,-1.984,1.476,.113,12);
+    a.drum(a.dark,2,2.699,-1.984,1.308,.036,1.308,12);
+    for(let i=0;i<11;i++) {
+      const r=.25+.077*i,t=2.4*i;
+      a.add(i%2?0xcd7a1e:0xffbc38,new THREE.OctahedronGeometry(.37)
+        .scale(.89,1.37,.9).rotateX(t*.25).translate(2+Math.cos(t)*r,2.797,-1.984+Math.sin(t)*r));
+    }
+    const belt = new THREE.Group();
+    belt.position.set(1.986,2.888,-1.966);
+    belt.rotation.z = -.697;
+    // A receiving hood encloses the end roller above the catwalk.
+    for(const s of [-1,1]) a.bar(a.iron,-.017,4.665,-1.966+.525*s,.451,.889,.146);
+    a.deck(c.primary,-.018,5.188,-1.966,.886,.308,1.292,.107,.105);
+    a.bar(a.dark,-.23,4.723,-1.966,.232,.849,.944);
+    group.add(belt);
+    const b = new BuildingAssembly(belt,c);
+    b.bar(a.dark,-1.426,.091,0,2.913,.269,.743);
+    for(const s of [-1,1]) {
+      b.bar(c.primary,-1.426,.199,s*.39,2.955,.239,.115);
+      b.bar(a.silver,-1.426,.347,s*.39,2.955,.071,.121);
+    }
+    for(let i=0; i<6; i++) {
+      const chunk = b.add(new THREE.MeshPhongMaterial({color:0xffb832,emissive:0x694208}),
+        new THREE.OctahedronGeometry(.235).scale(.857,1.173,1).rotateX(i));
+      chunk.position.set(-i*.475,.359,Math.sin(i)*.083);
+      group.userData.conveyor.push(chunk);
+    }
     return group;
   }
 
@@ -381,59 +510,74 @@ class BuildingModels {
   static createBarracks(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
+    const a = new BuildingAssembly(group,c);
+    group.userData = { footprint:{w:3,h:3}, spawnOffset:new THREE.Vector3(0,0,3.8), doors:[] };
+    a.deck(a.iron,0,.641,-.341,4.788,.699,4.795,.36,.148,'concrete');
 
-    const baseGeo = new THREE.BoxGeometry(5.4, 0.5, 5.4);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.25, 0);
-    group.add(base);
-
-    // Quonset Hut Arched Hangar
-    const archGeo = new THREE.CylinderGeometry(2.2, 2.2, 4.4, 16, 1, false, Math.PI/2, Math.PI);
-    archGeo.rotateX(Math.PI / 2);
-    const archMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const arch = new THREE.Mesh(archGeo, archMat);
-    arch.position.set(0, 0.5, 0);
-    arch.castShadow = true;
-    group.add(arch);
-    const arches = [];
-    for (let i = -2; i <= 2; i++) {
-      arches.push(new THREE.TorusGeometry(2.2,.1,4,16,Math.PI).translate(0,.5,i*1.03));
+    // Corrugated half-round hangar on a raised concrete sill.
+    const arch = (r,length,z) => new THREE.CylinderGeometry(r,r,length,26,1,false,Math.PI/2,Math.PI)
+      .rotateX(Math.PI/2).translate(0,.912,z);
+    a.add(0xa6aca4,arch(2.162,4.144,-.33),'alloy');
+    a.add(c.primary,arch(2.188,.303,1.6));
+    a.add(c.primary,arch(2.188,.303,-2.254));
+    for(let i=0; i<=30; i++) {
+      const rib = i%6===0;
+      a.add(rib?a.iron:0x747f7d,new THREE.TorusGeometry(2.174,rib?.081:.021,5,24,Math.PI)
+        .translate(0,.912,i*.138-.33-2.07),'alloy');
     }
-    arches.push(new THREE.BoxGeometry(2.1,.19,1.2).translate(0,1.9,2.11));
-    group.add(new THREE.Mesh(ModelGeometry.merge(arches),new THREE.MeshLambertMaterial({color:c.steel})),
-      new THREE.Mesh(ModelGeometry.boxes([[1.7,.08,.39,0,2.82,0],[.4,.08,1.7,0,2.82,0]]),
-        new THREE.MeshLambertMaterial({color:0xe1e3d3})));
+    // Painted central roof stripe follows the curve of the metal.
+    a.add(c.primary,new THREE.CylinderGeometry(2.198,2.198,1.136,16,1,true,Math.PI-.744,1.488)
+      .rotateX(Math.PI/2).translate(0,.917,-.33));
+    for(const [length,arc] of [[.276,.967],[1.475,.139]]) {
+      a.add(0xf4ebd2,new THREE.CylinderGeometry(2.277,2.277,length,16,1,true,Math.PI-arc/2,arc)
+        .rotateX(Math.PI/2).translate(0,.917,-.33));
+    }
 
-    // Front Double Blast Doors
-    const doorGeo = new THREE.BoxGeometry(1.8, 1.8, 0.2);
-    const door = new THREE.Mesh(doorGeo, new THREE.MeshLambertMaterial({ color: 0x1f2427 }));
-    door.position.set(0, 1.0, 2.22);
-    group.add(door);
-
-    // Sandbag Fortification in front
-    const sandbagGeo = ModelGeometry.boxes([
-      [1.3,.53,.62,-1.9,.56,2.73],[1.3,.53,.62,1.9,.56,2.73],
-      [1.05,.24,.5,-1.9,.945,2.73],[1.05,.24,.5,1.9,.945,2.73]
-    ]);
-    const sandbags = new THREE.Mesh(sandbagGeo, new THREE.MeshLambertMaterial({ color: 0x9e875e }));
-    group.add(sandbags);
-
-    // Troop Rally Flag
-    const poleGeo = new THREE.CylinderGeometry(0.04, 0.04, 3.8);
-    const pole = new THREE.Mesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0xdddddd }));
-    pole.position.set(-2.0, 1.9, 2.0);
-    
-    const flagGeo = new THREE.PlaneGeometry(1.36, .85, 6, 1).translate(.68,0,0);
-    const flagMat = new THREE.MeshBasicMaterial({ color: c.primary, side: THREE.DoubleSide });
-    const flag = new THREE.Mesh(flagGeo, flagMat);
-    flag.position.set(-2, 3.3, 2.0);
-    group.add(pole, flag);
-
-    group.userData = {
-      footprint: { w: 3, h: 3 },
-      spawnOffset: new THREE.Vector3(0, 0, 3.8),
-      flag
-    };
+    // Glazed fanlight, split sliding doors and a rain canopy.
+    a.add(a.glass(),arch(.974,.084,1.776).scale(1,.407,1).translate(0,2.023,0));
+    a.bar(a.dark,0,1.334,1.782,2.161,1.914,.094);
+    a.deck(a.iron,0,2.281,2.068,2.639,.19,1.336,.209,.063);
+    a.bar(c.primary,0,2.33,2.691,2.164,.111,.132);
+    a.lights([[1.655,.073,.096,0,2.16,2.57]]);
+    for(let i=0;i<5;i++) a.bar(0xb0afa1,0,.531-i*.107,2.246+i*.25,2.104,.18,.277);
+    for(let i=-1; i<=1; i++) a.bar(a.iron,i*.457,2.532,1.853,.062,.321,.066);
+    for(const s of [-1,1]) {
+      const door = new THREE.Group();
+      const b = new BuildingAssembly(door,c);
+      door.position.set(.468*s,1.325,1.898);
+      b.bar(0x788382,0,0,0,.912,1.745,.09);
+      b.bar(c.primary,0,-.412,.053,.912,.184,.066);
+      b.bar(a.dark,0,.368,.072,.632,.426,.064);
+      b.bar(0x497784,0,.368,.111,.524,.299,.019);
+      b.bar(a.silver,-.352*s,-.084,.106,.079,.271,.076);
+      group.add(door);
+      group.userData.doors.push(door);
+      a.deck(0x545f65,1.371*s,1.259,2.069,.788,1.815,.313,.089,.024);
+      a.rod(a.silver,[1.07*s,1.546,2.144],[1.07*s,2.26,2.536],.041);
+      a.bar(a.iron,1.452*s,1.352,2.224,.469,.795,.065);
+      for(let i=0;i<5;i++) a.bar(a.silver,1.452*s,1.1+i*.134,2.273,.43,.055,.129,-.21);
+      a.pipe(a.silver,.073,[[s*2.329,.501,1.396],[s*2.329,1.331,1.396],
+        [s*2.329,1.331,-1.923],[s*2.329,.379,-1.923]]);
+      // Staggered rows of soft oblong canvas bags with pinched ends.
+      for(let row=0; row<3; row++) {
+        const count = row%2 ? 2 : 3;
+        for(let i=0;i<count;i++) {
+          a.add(row===1?0xa79676:0xb6a482,new THREE.SphereGeometry(.315,9,5)
+            .scale(1.019,.462,.762).rotateY(.133*Math.cos(i+s*row))
+            .translate(s*(1.886+(i-(count-1)/2)*.535),.446+.216*row,2.507),'concrete');
+        }
+      }
+    }
+    a.drum(a.iron,1.266,2.979,-1.631,.176,1.991,.143,12);
+    a.drum(a.silver,1.266,3.955,-1.631,.235,.133,.172,12);
+    a.drum(a.silver,-2.314,2.33,2.101,.054,4.166,.036,8);
+    a.drum(a.gold,-2.314,4.428,2.101,.086,.11,.064,8);
+    const flag = a.add(new THREE.MeshPhongMaterial({color:c.primary,side:THREE.DoubleSide,shininess:9}),
+      new THREE.PlaneGeometry(1.531,.887,16,5).translate(.7655,0,0));
+    flag.position.set(-2.314,3.9,2.101);
+    flag.castShadow = true;
+    group.userData.flag = flag;
+    group.userData.cloth = flag.geometry.attributes.position.array.slice();
     return group;
   }
 
@@ -441,66 +585,98 @@ class BuildingModels {
   static createWarFactory(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
+    const a = new BuildingAssembly(group,c);
+    group.userData = {footprint:{w:4,h:4},spawnOffset:new THREE.Vector3(0,0,4.5),doors:[]};
+    a.deck(0x838783,0,.646,-.212,7.682,.677,7.151,.542,.131,'concrete');
+    a.deck(0x798584,0,1.954,-.254,6.57,2.953,6.2,.36,.081);
+    a.deck(a.iron,0,3.384,-.254,6.876,.247,6.38,.38,.061);
 
-    const baseGeo = new THREE.BoxGeometry(8.0, 0.6, 8.0);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.3, 0);
-    group.add(base);
-
-    // Massive Industrial Assembly Hall
-    const hallGeo = new THREE.BoxGeometry(7.0, 3.4, 7.0);
-    const hallMat = new THREE.MeshLambertMaterial({ color: 0x626e70 });
-    const steelMat = new THREE.MeshLambertMaterial({ color: 0x303d44 });
-    const teamMat = new THREE.MeshLambertMaterial({ color: c.primary });
-    const hall = new THREE.Mesh(hallGeo, hallMat);
-    hall.position.set(0, 2.3, 0);
-    hall.castShadow = true;
-    group.add(hall);
-
-    // Large Rolling Garage Bay Doors
-    const doorGeo = new THREE.BoxGeometry(3.8, 2.4, 0.2);
-    const door = new THREE.Mesh(doorGeo, new THREE.MeshLambertMaterial({color:0x7a878a}));
-    door.position.set(0, 1.5, 3.52);
-    group.add(door);
-
-    // Industrial Overhead Gantry Crane / Truss
-    const trussGeo = new THREE.BoxGeometry(6.6, 0.4, 0.4);
-    const truss = new THREE.Mesh(trussGeo, teamMat);
-    truss.position.set(0, 3.8, 3.45);
-    group.add(truss);
-
-    // Ventilation Exhaust Fans
-    const ventGeo = new THREE.CylinderGeometry(0.8, 0.8, 0.6, 10);
-    const vent = new THREE.Mesh(ventGeo, steelMat);
-    vent.position.set(-2.0, 4.3, -1.8);
-    group.add(vent);
-    const roof = new THREE.Mesh(ModelGeometry.boxes([
-      [2.0, .45, 5.6, .9, 4.23, -.25], [.23, .45, 6.7, -3.25, 4.18, 0], [.23, .45, 6.7, 3.25, 4.18, 0],
-      [.45, 3.2, .35, -3.05, 2.25, 3.45], [.45, 3.2, .35, 3.05, 2.25, 3.45]
-    ]), steelMat);
-    roof.castShadow = true;
-    group.add(roof);
-    const panels = [], seams = [], slats = [];
-    for (let i = 0; i < 4; i++) {
-      panels.push([1.62, .07, .88, .9, 4.49, -2.3 + i * 1.35]);
-      seams.push([6.25, .055, .09, 0, 4.035, -2.6 + i * 1.7]);
-      slats.push([3.5, .045, .04, 0, -.75 + i * .5, .11]);
+    // Three sawtooth bays. The northlight panels face the field camera.
+    const glass = [];
+    for(let i=0;i<3;i++) {
+      const z=-3.128+i*1.899;
+      const shape = new THREE.Shape();
+      shape.moveTo(0,0);
+      shape.lineTo(0,1.854);
+      shape.lineTo(.9,1.593);
+      shape.closePath();
+      const bay = new THREE.ExtrudeGeometry(shape,{depth:4.951,bevelEnabled:false});
+      bay.rotateZ(Math.PI/2).rotateY(Math.PI/2);
+      // Extrude local Y towards +Z, X towards +Y and depth towards +X.
+      a.add(a.iron,bay.translate(-2.475,3.485,z));
+      a.bar(i===2?c.primary:0x9aa59d,0,3.953,z+.784,5,.117,1.858,-.517);
+      for(let j=-4;j<=4;j++) {
+        a.bar(a.silver,j*.593,4.024,z+.784,.047,.059,1.888,-.517);
+        a.bar(a.iron,j*.593,3.947,z+1.791,.077,.959,.077,-.282);
+      }
+      glass.push([4.809,.826,.065,0,3.956,z+1.761,-.282]);
+      a.bar(a.silver,0,4.406,z+1.598,5.074,.135,.155);
     }
-    group.add(new THREE.Mesh(ModelGeometry.boxes(panels), teamMat));
-    door.add(new THREE.Mesh(ModelGeometry.boxes(slats),steelMat));
-    group.add(new THREE.Mesh(ModelGeometry.boxes(seams), steelMat));
-    const stripes = [];
-    for (let i = -4; i <= 4; i++) stripes.push([.19,.36,.12,i*.49,2.92,3.71,0,0,.5]);
-    group.add(new THREE.Mesh(ModelGeometry.boxes(stripes),new THREE.MeshLambertMaterial({color:0xffbd42})),
-      new THREE.Mesh(ModelGeometry.boxes([[3.9,2.42,.04,0,1.5,3.53],[4.65,.46,.26,0,2.92,3.56]]),
-        new THREE.MeshLambertMaterial({color:0x151c22})));
-
-    group.userData = {
-      footprint: { w: 4, h: 4 },
-      spawnOffset: new THREE.Vector3(0, 0, 4.5),
-      door: door
-    };
-    this.addFan(group,-2,4.68,-1.8,.75);
+    a.add(a.glass(),ModelGeometry.boxes(glass));
+    for(const s of [-1,1]) {
+      // Protective wing piers and setback exhaust banks.
+      const x=3.036*s;
+      a.deck(0x555f62,x,1.765,-.244,1.48,2.716,6.68,.282,.091);
+      a.deck(a.iron,x,3.259,-.244,1.393,.33,6.68,.282,.031);
+      for(let i=0;i<3;i++) {
+        const z = i*1.906-2.277;
+        if(i===1) {
+          a.deck(c.primary,x,3.507,z,1.126,.201,1.487,.2);
+          for(let j=-2;j<=2;j++) a.bar(a.silver,x,3.663,z+j*.216,.76,.118,.087);
+        } else {
+          a.drum(a.iron,x,3.57,z,.576,.387,.647);
+          a.drum(a.dark,x,3.784,z,.559,.063);
+          this.addFan(group,x,3.882,z,.506);
+          a.rim(a.silver,x,3.879,z,.598,.077);
+        }
+        a.bar(c.primary,3.776*s,1.96,z,.137,2.214,.247);
+        for(const k of [-1,1]) {
+          a.rod(a.silver,[3.802*s,.927,z+.712*k],[3.802*s,2.893,z],.057);
+        }
+      }
+      a.deck(a.cement,x,1.897,3.167,1.507,3.126,1.207,.255,.116,'concrete');
+      a.deck(c.primary,x,3.644,3.167,1.347,.463,1.179,.24,.132);
+      a.bar(a.iron,x,3.894,3.167,.726,.067,.655);
+      for(let j=-1;j<=1;j++) a.bar(a.silver,x,3.94,3.167+j*.191,.631,.063,.087,-.27);
+      a.bar(a.dark,x,2.128,3.746,.703,1.403,.152);
+      for(let j=-3;j<=3;j++) a.bar(a.silver,x,2.131+j*.172,3.834,.628,.073,.124,-.268);
+      a.pipe(a.gold,.092,[[x,1.162,3.645],[x,1.162,3.891],[s*2.489,1.162,3.891],
+        [s*2.489,3.226,3.891],[s*2.489,3.226,3.165]]);
+    }
+    // Deep entry with two sliding leaves behind the corner piers.
+    a.bar(a.dark,0,1.804,2.89,4.282,2.84,.196);
+    a.bar(a.iron,0,3.178,3.223,4.657,.382,.822);
+    a.stripe(0,3.143,3.673,4.341);
+    a.lights([[3.682,.083,.128,0,2.946,3.569]]);
+    for(const s of [-1,1]) {
+      const door = new THREE.Group();
+      door.position.set(s*1.046,1.756,3.158);
+      group.userData.doors.push(door);
+      group.add(door);
+      const b = new BuildingAssembly(door,c);
+      b.bar(a.iron,0,0,0,2.071,2.599,.273);
+      for(let i=-4;i<=4;i++) b.bar(i===1?c.primary:0x7c8988,0,i*.278,.161,1.941,.23,.122);
+      b.bar(a.iron,-.936*s,0,.21,.133,2.59,.058);
+      b.stripe(0,-1.193,.216,1.915);
+    }
+    // Open-web gantry. The trolley traverses the roofline while assembling.
+    for(const s of [-1,1]) {
+      a.bar(a.iron,2.12*s,4.047,2.708,.219,1.391,.236);
+      a.rod(a.silver,[2.12*s,3.373,2.676],[1.511*s,4.256,2.715],.066);
+    }
+    for(const y of [4.113,4.751]) a.bar(c.primary,0,y,2.711,4.985,.163,.57);
+    for(let i=0;i<10;i++) a.rod(a.gold,[-2.4+i*.48,i%2?4.137:4.736,2.877],[-1.92+i*.48,i%2?4.736:4.137,2.877],.066);
+    const crane = new THREE.Group();
+    const b = new BuildingAssembly(crane,c);
+    crane.position.set(-.78,4.423,3.044);
+    b.deck(a.gold,0,.031,0,.872,.827,.544,.097,.051);
+    b.bar(a.iron,0,.027,.293,.585,.422,.079);
+    b.rod(a.silver,[-.135,-.319,.188],[-.135,-.789,.188],.029);
+    b.rod(a.silver,[.135,-.319,.188],[.135,-.789,.188],.029);
+    b.bar(a.gold,0,-.777,.188,.468,.174,.193);
+    group.add(crane);
+    group.userData.crane = crane;
+    group.userData.workLamp = b.lights([[.317,.154,.041,0,.026,.349]]);
     return group;
   }
 
@@ -508,36 +684,56 @@ class BuildingModels {
   static createRadarFacility(faction = 'player') {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
-
-    const baseGeo = new THREE.BoxGeometry(4.8, 0.6, 4.8);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.3, 0);
-    group.add(base);
-
-    // Geodesic Dome Bunker
-    const domeGeo = new THREE.SphereGeometry(1.8, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2);
-    const dome = new THREE.Mesh(domeGeo, new THREE.MeshLambertMaterial({ color: c.primary }));
-    dome.position.set(0, 0.6, 0);
-    dome.castShadow = true;
-    group.add(dome);
-
-    // Rotating Radar Mast & Dish
-    const mastGeo = new THREE.CylinderGeometry(0.12, 0.16, 2.8);
-    const mast = new THREE.Mesh(mastGeo, new THREE.MeshLambertMaterial({ color: 0x2b3842 }));
-    mast.position.set(0, 2.6, 0);
-    group.add(mast);
-
-    const radarGroup = new THREE.Group();
-    radarGroup.position.set(0, 4.0, 0);
-
-    radarGroup.add(this.createDish(1.8, .65));
-    group.add(radarGroup);
-
-    group.userData = {
-      footprint: { w: 3, h: 3 },
-      rotatingPart: radarGroup
+    const a = new BuildingAssembly(group,c);
+    a.drum(0x898983,0,.696,0,2.636,.818,2.362,24,'concrete');
+    a.drum(a.iron,0,1.121,0,2.416,.125,2.435,24);
+    a.gallery(0,1.185,0,2.331,24);
+    a.drum(a.silver,0,1.213,0,2.084,.134,2.046,24);
+    a.add(c.primary,new THREE.SphereGeometry(1.958,24,12,0,2*Math.PI,0,Math.PI/2)
+      .scale(1,.772,1).translate(0,1.23,0));
+    // Geodesic bracing spans alternating rings of the radome.
+    const point = (i,j) => {
+      const t = (i+(j%2)*.5)*Math.PI/6, arc=j*Math.PI/8;
+      const r = 2.032*Math.cos(arc);
+      return [r*Math.sin(t),1.226+1.581*Math.sin(arc),r*Math.cos(t)];
     };
+    for(let j=0; j<3; j++) {
+      for(let i=0; i<12; i++) {
+        a.rod(a.silver,point(i,j),point(i,j+1),.034);
+        a.rod(a.silver,point(i,j),point(i+(j%2?1:-1),j+1),.034);
+        a.rod(a.iron,point(i,j+1),point(i+1,j+1),.031);
+      }
+    }
+    a.drum(a.iron,0,2.779,0,.877,.284,.748,16);
+    a.drum(a.silver,0,3.166,0,.548,.678,.321,12);
+    a.drum(c.primary,0,3.535,0,.459,.128,.473,16);
+    a.drum(a.iron,0,3.715,0,.277,.312,.171,12);
+    a.add(a.iron,new THREE.SphereGeometry(.185,12,8).translate(0,3.856,0));
+    a.deck(a.iron,0,.821,2.361,1.481,.966,.83,.122,.089);
+    a.stripe(0,1.19,2.752,1.126);
+    a.lights([[.713,.127,.073,0,.951,2.771]]);
+    const radar = new THREE.Group();
+    radar.position.y = 4.117;
+    const bowl = this.createDish(1.979,.741);
+    radar.add(bowl);
+    group.add(radar);
+    group.userData = {footprint:{w:3,h:3},rotatingPart:radar,bowl};
     return group;
+  }
+
+  static addTurretPlinth(group,c) {
+    const a = new BuildingAssembly(group,c);
+    a.drum(0x7d8581,0,.584,0,1.841,1.224,1.346,16,'concrete');
+    a.drum(a.iron,0,.124,0,1.914,.301,1.798,16);
+    a.drum(a.iron,0,1.204,0,1.472,.229,1.436,16);
+    a.rim(c.primary,0,1.318,0,1.162,.092);
+    for(let i=0; i<8; i++) {
+      const theta = i*Math.PI/4;
+      a.add(a.iron,new THREE.BoxGeometry(.338,1.013,.179).rotateX(-.383)
+        .translate(0,.662,1.549).rotateY(theta));
+      a.add(a.gold,new THREE.BoxGeometry(.261,.124,.033).rotateX(-.383)
+        .translate(0,.922,1.557).rotateY(theta));
+    }
   }
 
   // --- 8. Machine Gun Turret (Pillbox Defense) ---
@@ -545,20 +741,23 @@ class BuildingModels {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
 
-    // Reinforced Concrete Base
-    const baseGeo = new THREE.CylinderGeometry(1.4, 1.7, 1.2, 12);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.6, 0);
-    base.castShadow = true;
-    group.add(base);
+    this.addTurretPlinth(group,c);
 
     // Rotating Twin-Barrel Turret
     const turretGroup = new THREE.Group();
     turretGroup.position.set(0, 1.3, 0);
 
-    const capGeo = new THREE.SphereGeometry(0.9, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+    const capGeo = new THREE.SphereGeometry(1.014, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2);
     const cap = new THREE.Mesh(capGeo, new THREE.MeshLambertMaterial({ color: c.primary }));
     turretGroup.add(cap);
+    const a = new BuildingAssembly(turretGroup,c);
+    a.drum(a.iron,0,.05,0,1.047,.237);
+    a.drum(a.iron,0,.956,0,.498,.124,.437);
+    a.drum(a.silver,0,1.027,0,.321,.067,.275);
+    for (const s of [-1,1]) {
+      a.deck(a.iron,s*.863,.316,0,.42,.516,1.142,.175,.076);
+      a.bar(a.gold,s*.943,.325,.484,.161,.102,.104);
+    }
 
     const barrelGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.4);
     barrelGeo.rotateX(Math.PI / 2);
@@ -587,22 +786,18 @@ class BuildingModels {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
 
-    // Silo Base
-    const baseGeo = new THREE.CylinderGeometry(1.6, 2.0, 1.4, 12);
-    const base = new THREE.Mesh(baseGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    base.position.set(0, 0.7, 0);
-    base.castShadow = true;
-    group.add(base);
+    this.addTurretPlinth(group,c);
 
     // Swivel Launcher Rack
     const turretGroup = new THREE.Group();
     turretGroup.position.set(0, 1.5, 0);
 
-    const rackBox = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6, 0.8, 1.8),
-      new THREE.MeshLambertMaterial({ color: c.primary })
-    );
-    turretGroup.add(rackBox);
+    const a = new BuildingAssembly(turretGroup,c);
+    a.drum(a.iron,0,-.115,0,1.121,.236,1.064);
+    a.deck(c.primary,0,.073,0,1.848,.827,1.831,.257,.142);
+    a.deck(a.iron,0,.501,0,1.442,.146,1.512,.235,.093);
+    for(let i=-2;i<=2;i++) a.bar(a.silver,0,.579,i*.19,.886,.089,.085);
+    a.stripe(0,.323,.873,1.296);
 
     // Quad Rocket Launch Tubes
     const tubeGeo = new THREE.CylinderGeometry(0.16, 0.16, 1.6, 8);
@@ -641,19 +836,15 @@ class BuildingModels {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
 
-    // Concrete Security Barrier
-    const wallGeo = new THREE.BoxGeometry(2.0, 1.2, 0.8);
-    const wall = new THREE.Mesh(wallGeo, new THREE.MeshLambertMaterial({ color: c.concrete }));
-    wall.position.set(0, 0.6, 0);
-    wall.castShadow = true;
-    wall.receiveShadow = true;
-    group.add(wall);
-
-    // Steel Top Rail / Barbed Top
-    const railGeo = new THREE.BoxGeometry(2.0, 0.2, 0.2);
-    const rail = new THREE.Mesh(railGeo, new THREE.MeshLambertMaterial({ color: 0x1a242c }));
-    rail.position.set(0, 1.3, 0);
-    group.add(rail);
+    const a = new BuildingAssembly(group,c);
+    a.deck(a.cement,0,.227,0,2,.545,1.288,.086,.207,'concrete');
+    a.deck(0x858989,0,.819,0,1.977,.758,.898,.098,.083,'concrete');
+    a.deck(a.iron,0,1.239,0,2,.162,.799,.079,.061);
+    a.stripe(0,.965,.407,1.467);
+    for (const s of [-1,1]) {
+      a.bar(a.iron,s*.843,.846,0,.135,.764,.993);
+      a.bar(c.primary,s*.843,1.342,0,.146,.097,.668);
+    }
 
     group.userData = {
       footprint: { w: 1, h: 1 },
@@ -667,22 +858,16 @@ class BuildingModels {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
 
-    const concreteMat = new THREE.MeshLambertMaterial({ color: c.concrete });
     const steelMat = new THREE.MeshLambertMaterial({ color: 0x1a2128 });
     const crystalMat = new THREE.MeshStandardMaterial({
-      color: faction === 'player' ? 0x00e5ff : 0xff1744,
-      emissive: faction === 'player' ? 0x00b0ff : 0xd50000,
+      color: c.primary === 0x1e88e5 ? 0x00e5ff : 0xff1744,
+      emissive: c.primary === 0x1e88e5 ? 0x00b0ff : 0xd50000,
       emissiveIntensity: 0.95,
       roughness: 0.1,
       metalness: 0.9
     });
 
-    // Heavy Hexagonal Base
-    const baseGeo = new THREE.CylinderGeometry(1.8, 2.2, 1.4, 6);
-    const base = new THREE.Mesh(baseGeo, concreteMat);
-    base.position.set(0, 0.7, 0);
-    base.castShadow = true;
-    group.add(base);
+    this.addTurretPlinth(group,c);
 
     // Rotating Obelisk Spire Turret
     const turretGroup = new THREE.Group();
@@ -692,6 +877,13 @@ class BuildingModels {
     const spire = new THREE.Mesh(spireGeo, steelMat);
     spire.position.set(0, 2.1, 0);
     turretGroup.add(spire);
+    const a = new BuildingAssembly(turretGroup,c);
+    for(let i=0;i<4;i++) {
+      const t=i*Math.PI/2;
+      a.add(c.primary,new THREE.BoxGeometry(.129,4.152,.127)
+        .rotateX(-.214).translate(0,2.075,.954).rotateY(t));
+    }
+    a.drum(a.silver,0,4.116,0,.543,.162,.639,8);
 
     // Energy Conduit Rings
     for (let i = 1; i <= 3; i++) {
@@ -727,15 +919,23 @@ class BuildingModels {
   static createStorageSilo(faction) {
     const c = this.getFactionColors(faction);
     const group = new THREE.Group();
-    const drums = [], collars = [], caps = [];
+    const a = new BuildingAssembly(group,c);
     for (const [x,z] of [[0,-1.24],[-1.31,1.03],[1.31,1.03]]) {
-      drums.push(new THREE.CylinderGeometry(1.17,1.17,3.15,12).translate(x,1.7,z));
-      caps.push(new THREE.CylinderGeometry(.5,1.21,.54,12).translate(x,3.5,z));
-      for (const y of [.56,2.9]) collars.push(new THREE.CylinderGeometry(1.23,1.23,.28,12).translate(x,y,z));
+      a.drum(0xb7ae9d,x,1.793,z,1.132,2.951,1.132,24,'alloy');
+      a.drum(a.iron,x,.532,z,1.261,.363,1.204,24);
+      a.drum(a.silver,x,3.557,z,1.169,.662,.48,24,'alloy');
+      a.drum(a.iron,x,3.94,z,.489,.123,.446,16);
+      for(const y of [.886,3.087]) a.drum(c.primary,x,y,z,1.161,.277,1.161,24);
+      for(const y of [1.13,1.968,2.853]) a.rim(a.iron,x,y,z,1.137,.042);
+      for(let i=0; i<8; i++) {
+        const t=i*Math.PI/4;
+        a.bar(a.iron,x+1.132*Math.sin(t),1.979,z+1.132*Math.cos(t),.061,1.927,.076,0,t);
+      }
+      a.pipe(0xaa7446,.096,[[x,3.937,z],[x,4.336,z],[x*.784,4.336,0],[x*.784,.419,0]]);
     }
-    group.add(new THREE.Mesh(ModelGeometry.merge(drums),new THREE.MeshLambertMaterial({color:0xb0a792})),
-      new THREE.Mesh(ModelGeometry.merge(collars),new THREE.MeshLambertMaterial({color:c.primary})),
-      new THREE.Mesh(ModelGeometry.merge(caps),new THREE.MeshLambertMaterial({color:c.steel})));
+    a.ladder(-1.31,.379,2.257,3.187);
+    a.bar(a.iron,0,3.278,2.073,3.353,.122,.409);
+    a.rail(0,3.324,2.212,2.165);
     group.userData = { footprint: {w:3,h:3} };
     return group;
   }
@@ -745,11 +945,20 @@ class BuildingModels {
     const data = group.userData, c = this.getFactionColors(faction);
     if (data.footprint.w >= 2 && !data.turret) this.addFoundation(group,c);
     if (type === 'command_center_advanced' || type === 'barracks_advanced') {
-      const y = type === 'command_center_advanced' ? 5 : 3;
-      const ring = new THREE.TorusGeometry(1.67,.075,4,24).rotateX(Math.PI/2).translate(0,y,0);
-      group.add(new THREE.Mesh(ring,new THREE.MeshBasicMaterial({color:0xffc455})));
+      const hq = type === 'command_center_advanced';
+      const a = new BuildingAssembly(group,c);
+      const x = hq ? 2.779 : -2.369, z = hq ? -2.68 : -2.322;
+      if(!hq) this.addAntenna(a,x,.49,z,4.135);
+      else {
+        a.drum(a.iron,x,4.015,z,.306,3.174,.151,12);
+        a.add(0xe7e4d7,new THREE.SphereGeometry(.617,16,10).translate(x,5.706,z),'alloy');
+        a.rim(a.gold,x,5.706,z,.621,.041);
+      }
+      for (const s of [-1,1]) {
+        a.bar(a.gold,s*(hq?1.402:.874),hq?2.16:2.411,hq?3.219:2.53,.22,.061,.418);
+      }
     }
-    return ModelGeometry.finish(group, 3.16, [data.door, ...(data.fans || [])]);
+    return ModelGeometry.finish(group, 3.16, data.fans || []);
   }
 
   static createStructure(type, faction) {

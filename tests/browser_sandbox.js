@@ -381,6 +381,13 @@ function buildDocument() {
     })));
   });
   lobby.appendChild(register(el('button', { id: 'btn-deploy-forces' })));
+  lobby.appendChild(register(el('button', { id: 'open-hangar' })));
+  const hangar = register(el('dialog', { id:'hangar' }));
+  body.appendChild(hangar);
+  hangar.appendChild(register(el('select', {id:'hangar-list'})));
+  for (const id of ['close-hangar','hangar-motion','hangar-prev','hangar-next','hangar-plus','hangar-minus']) {
+    hangar.appendChild(register(el('button',{ id })));
+  }
 
   const menuModal = register(el('div', { id: 'modal-mission-select', className: 'modal-overlay hidden' }));
   body.appendChild(menuModal);

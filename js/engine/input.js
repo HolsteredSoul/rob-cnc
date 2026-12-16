@@ -764,15 +764,14 @@ class InputManager {
       obj.receiveShadow = false;
       if (!obj.material) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      const cloned = mats.map((m) => {
-        const copy = m.clone();
-        copy.transparent = true;
-        copy.opacity = 0.48;
-        copy.depthWrite = false;
-        if (copy.emissive) copy.emissive.setHex(0x145c2e);
-        return copy;
+      // The preview owns these materials. Cloning would drop the shell
+      // shader and its texture release handler when placement ends.
+      mats.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.48;
+        m.depthWrite = false;
+        if (m.emissive) m.emissive.setHex(0x145c2e);
       });
-      obj.material = cloned.length === 1 ? cloned[0] : cloned;
     });
   }
 

@@ -127,6 +127,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const fieldHUD = new FieldHUD(gameContext);
   gameContext.fieldHUD = fieldHUD;
   fieldHUD.initLobby(lobbyEl);
+  const hangar = new ModelHangar(gameContext);
+  gameContext.hangar = hangar;
   // Keep deployment controls out of the battlefield's keyboard focus order.
   const game = document.getElementById('game-container');
   game.inert = true;
@@ -229,6 +231,10 @@ window.addEventListener('DOMContentLoaded', () => {
     gameContext.discardNextFrame = false;
     const delta = frameDelta * gameContext.simulationSpeed;
     if (document.hidden) { gameContext.pause(); return; }
+    if (hangar.active) {
+      hangar.render(frameDelta);
+      return;
+    }
     // Orientation is also checked on mission changes, including retry/continue.
     if (gameContext.missionActive && gameContext.portraitBlocked) gameContext.pause();
 

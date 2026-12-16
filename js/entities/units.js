@@ -511,6 +511,9 @@ class Unit {
     }
 
     // Rotor & Animation update
+    if (this.mesh.userData.legs && gameContext.renderer?.camera?.position) {
+      UnitModels.infantryDetail(this.mesh.userData, this.position.distanceToSquared(gameContext.renderer.camera.position));
+    }
     this.updateAnimations(delta);
 
     // Engineer Building Capture check
@@ -561,19 +564,51 @@ class Unit {
     ud.drive = THREE.MathUtils.lerp(ud.drive || 0, moving ? 1 : 0, 1 - Math.exp(-14*delta));
     const kick = Math.max(0, 1 - (this.attackCooldown - this.cooldownTimer) * 5);
     const step = Math.sin(ud.animPhase) * ud.drive;
-    if (ud.upper) {
-      ud.leftLeg.rotation.x = step * .68;
-      ud.rightLeg.rotation.x = -step * .68;
-      ud.upper.rotation.y = step * .155;
-      ud.upper.rotation.x = ud.drive * .085 - kick * .1;
-      ud.upper.position.y = .019 * Math.sin(t * 3) - .04 * kick;
+    if (ud.legs) {
+      const engaged = this.targetEntity?.isAlive && !moving ? 1 : 0;
+      ud.focus = THREE.MathUtils.lerp(ud.focus || 0, engaged, 1-Math.exp(-10*delta));
+      UnitModels.poseInfantry(ud,t,ud.animPhase,ud.drive,kick,ud.focus);
     }
-    if (ud.body) {
-      ud.body.rotation.x = .022 * step - .055 * kick;
-      ud.body.rotation.z = .026 * Math.sin(ud.animPhase * .63) * ud.drive;
-      if (ud.belt) {
-        const pitch = ud.belt.userData.pitch;
-        ud.belt.position.z = (ud.animPhase / 3.1) % pitch - pitch * .5;
+    // Suspension, tread travel and turn lean follow distance and heading,
+    // so a vehicle braking for a waypoint settles back onto its suspension.
+    if (this.isVehicle) {
+      const yaw = this.mesh.rotation.y;
+      const turn = yaw - (ud.heading ?? yaw);
+      ud.heading = yaw;
+      const turnRate = Math.atan2(Math.sin(turn),Math.cos(turn)) / Math.max(delta,.001);
+      const bank = THREE.MathUtils.clamp(turnRate*.21,-1,1);
+      ud.lean = THREE.MathUtils.lerp(ud.lean || 0, bank, 1 - Math.exp(-6*delta));
+      const accel = ud.drive - (ud.traction ?? 0);
+      ud.traction = THREE.MathUtils.lerp(ud.traction || 0, ud.drive, 1 - Math.exp(-5*delta));
+      if (ud.body) {
+        const travel = ud.animPhase;
+        ud.body.rotation.x = .016*step - .085*accel - .05*kick;
+        ud.body.rotation.z = .018*Math.sin(travel*.63)*ud.drive + .041*ud.lean;
+        ud.restY ??= ud.body.position.y;
+        ud.body.position.y = ud.restY + .011*Math.sin(travel*1.8)*ud.drive + .002*Math.sin(t*27);
+      }
+      if (ud.antenna) {
+        ud.antenna.rotation.x = -.12*ud.drive - .16*accel + .035*Math.sin(t*12)*ud.drive;
+        ud.antenna.rotation.z = -.12*ud.lean + .018*Math.cos(t*4);
+      }
+      if (ud.beacon) ud.beacon.material.opacity = .29 + .71 * Math.pow(Math.max(0, Math.sin(t*7.6)),6);
+      if (ud.hopper) {
+        const lift = this.harvesterState === 'UNLOADING' ? THREE.MathUtils.smoothstep(this.miningTimer,0,.7) : 0;
+        ud.hopper.rotation.x += (-.35*lift - ud.hopper.rotation.x)*(1-Math.exp(-9*delta));
+      }
+      if (ud.wheels || ud.belt) {
+        // Use the actual distance after steering and braking. The hangar
+        // passes a rolling speed because its display stand stays stationary.
+        const {x,z} = this.position;
+        const travel = this.previewSpeed != null ? this.previewSpeed*delta :
+          Math.hypot(x-(ud.lastX ?? x),z-(ud.lastZ ?? z));
+        ud.lastX = x;
+        ud.lastZ = z;
+        if (travel > .0001) {
+          ud.mileage = (ud.mileage || 0) + travel / this.mesh.scale.x;
+          if (ud.wheels) UnitModels.rollWheels(ud.wheels, ud.mileage);
+          if (ud.belt) UnitModels.rollBelt(ud.belt, ud.mileage);
+        }
       }
     }
     if (ud.crystals) {
@@ -582,26 +617,27 @@ class Unit {
     }
     // Helicopter spinning rotors
     if (ud.mainRotor) {
-      ud.mainRotor.rotation.y += 28 * delta;
-      this.mesh.position.y = this.position.y + .26 * Math.sin(t * 2.4);
+      ud.mainRotor.rotation.y += (28 + 4*ud.drive) * delta;
+      if (ud.rotorBlur) ud.rotorBlur.material.opacity = .125 + .045*ud.drive;
+      this.mesh.position.y = this.position.y + .21*Math.sin(t*2.4) + .064*Math.sin(t*4.1);
       this.mesh.rotation.order = 'YXZ';
       this.mesh.rotation.x = .16 * ud.drive + .029 * Math.sin(t * 2.1);
-      this.mesh.rotation.z = .045 * Math.cos(t * 2.5);
+      this.mesh.rotation.z = .04 * Math.cos(t * 2.5) - .39*ud.lean;
     }
     if (ud.exhaust) {
       ud.exhaust.scale.z = 1.08 + .18 * Math.sin(t*24);
-      this.mesh.rotation.z = this.released ? -.32 : .115;
+      this.mesh.rotation.z += ((this.released ? -.46 : .11) - this.mesh.rotation.z)*(1-Math.exp(-3*delta));
     }
     if (ud.tailRotor) {
       ud.tailRotor.rotation.x += 34 * delta;
     }
 
     // Harvester drill spinning when mining
-    if (ud.drill && this.harvesterState === 'MINING') {
-      ud.drill.rotation.x += 18 * delta;
+    if (ud.drill) {
+      const target = this.harvesterState === 'MINING' ? 18 : 0;
+      ud.spin = THREE.MathUtils.lerp(ud.spin || 0, target, 1-Math.exp(-6*delta));
+      ud.drill.rotation.x += ud.spin * delta;
     }
-
-    if (moving && ud.wheels) UnitModels.rollWheels(ud.wheels, ud.animPhase / (2.13 * this.mesh.scale.x));
 
     this.applyWalkBob();
   }
@@ -609,7 +645,8 @@ class Unit {
   applyWalkBob() {
     const ud = this.mesh && this.mesh.userData;
     if (!ud || !ud.leftLeg || this.isAir) return;
-    this.mesh.position.y = this.position.y + Math.abs(Math.cos(ud.animPhase || 0)) * .06 * (ud.drive || 0);
+    // The leg solve already lifts the hips. Keep the boots and ring grounded.
+    this.mesh.position.y = this.position.y;
   }
 
   faceAngle(angle, delta, speed) {

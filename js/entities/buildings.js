@@ -550,11 +550,40 @@ class Building {
     const ud = this.mesh.userData;
     this.animationTime = (this.animationTime || this.id * 1.15) + delta;
     const t = this.animationTime;
-    if (ud.beacon) ud.beacon.scale.setScalar(.65 + Math.pow(Math.max(0, Math.cos(t * 4)), 6));
-    if (ud.rotatingPart && (isPowered || ud.beacon)) ud.rotatingPart.rotation.y += (ud.beacon ? .76 : 1.84) * delta;
+    if (ud.beacon) {
+      const pulse = Math.pow(Math.max(0,Math.cos(t * 4)),6);
+      ud.beacon.scale.setScalar(.71+.57*pulse);
+      ud.beacon.material.color.setRGB(.51+.49*pulse,.058+.204*pulse,.013+.133*pulse);
+    }
+    if (ud.rotatingPart && (isPowered || ud.beacon)) {
+      ud.rotatingPart.rotation.y += (ud.beacon ? .57 : 1.19) * delta;
+      if (ud.bowl) ud.bowl.rotation.x = .61 + .184*Math.sin(t*.92);
+    }
     if (ud.fans) {
-      const speed = (this.currentProduction ? 10 : 4) * (isPowered || ud.coils ? 1 : .35);
-      for (const fan of ud.fans) fan.rotation.y += speed * delta;
+      const speed = (this.currentProduction ? 11 : 4.3) * (isPowered || ud.coils ? 1 : .27);
+      for (let i=0; i<ud.fans.length; i++) ud.fans[i].rotation.y += (i%2 ? -1.09 : 1)*speed*delta;
+    }
+    if (ud.charge) {
+      const k = isPowered ? .85+.15*Math.sin(t*3) : .14;
+      ud.charge.material.color.setRGB(k*.46,k,k*.79);
+    }
+    if (ud.coils) {
+      const k = .83+.17*Math.sin(t*3);
+      for (const coil of ud.coils) coil.material.color.setRGB(.38*k,k,.88*k);
+    }
+    if (ud.conveyor) {
+      // Ore crests the end roller and disappears into the covered intake.
+      const rate = isPowered ? .51 : .2;
+      ud.feed = ((ud.feed || 0)+delta*rate)%1;
+      const pieces = ud.conveyor;
+      for(let i=0; i<pieces.length; i++) {
+        const phase = (i/pieces.length+ud.feed)%1;
+        const chunk = pieces[i];
+        chunk.position.x = -phase*2.867;
+        chunk.rotation.z = phase*1.56;
+        chunk.position.y = .382+.036*Math.sin(i+37*phase);
+        chunk.scale.setScalar(Math.min(1,phase*12,(1-phase)*9));
+      }
     }
     if (ud.plume && this.mesh.visible) {
       for (let i = 0; i < ud.plume.length; i++) {
@@ -563,24 +592,37 @@ class Building {
         const age = (t * .51 + i / ud.plume.length) % 1;
         p.visible = true;
         p.position.set(source.x + age * (1.6 + .37*Math.sin(t+i)),
-          (ud.stacks ? 6.15 : 4.75) + age * 3.87,source.z-.82*age);
+          source.y + (ud.stacks ? .05 : .58) + age * 3.87,source.z-.82*age);
         p.scale.setScalar((ud.stacks ? 1.18 : 1.68) + age*2.27);
         p.material.opacity = (ud.stacks ? .49 : .31) * Math.sin(age * Math.PI);
       }
     }
-    if (ud.flag) {
-      const pos = ud.flag.geometry.attributes.position;
+    if (ud.flag && this.mesh.visible) {
+      const g = ud.flag.geometry;
+      const pos = g.attributes.position;
+      const gust = .096 + .067*Math.sin(t*2.69);
       for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i);
-        pos.setZ(i,.17 * x * Math.sin(5*x - 6*t));
+        const x = ud.cloth[3*i], y = ud.cloth[3*i+1], phase = 5*x - 6*t + .72*y;
+        pos.setXYZ(i, x*(.93+.036*Math.sin(phase)),
+          y-.087*x*x+.057*x*Math.cos(phase), x*(gust*Math.sin(phase)+.039*Math.sin(phase*2.4)));
       }
       pos.needsUpdate = true;
+      g.computeVertexNormals();
     }
-    if (ud.door) {
-      const open = this.currentProduction && this.productionProgress > .84;
-      const target = open ? .05 : 1;
-      ud.door.scale.y += (target - ud.door.scale.y) * (1 - Math.exp(-5*delta));
-      ud.door.position.y = 2.7 - 1.2 * ud.door.scale.y;
+    if (ud.doors) {
+      // Two rigid leaves slide behind the jambs as the unit nears completion.
+      const busy = !!this.currentProduction;
+      const open = busy && this.productionProgress > .81;
+      ud.opening = (ud.opening || 0) + ((open?1:0)-(ud.opening || 0))*(1-Math.exp(-6*delta));
+      const offset = ud.crane ? 1.046 + 1.732*ud.opening : .468 + .823*ud.opening;
+      ud.doors[0].position.x = -offset;
+      ud.doors[1].position.x = offset;
+      if (ud.crane) {
+        const target = busy ? 1.59*Math.sin(this.productionProgress*4*Math.PI) : -.78;
+        ud.crane.position.x += (target-ud.crane.position.x)*(1-Math.exp(-4*delta));
+        const pulse = busy ? .83+.17*Math.cos(19*t) : .27;
+        ud.workLamp.material.color.setRGB(pulse,.61*pulse,.19*pulse);
+      }
     }
     if (ud.crystal) {
       ud.crystal.rotation.y += delta;

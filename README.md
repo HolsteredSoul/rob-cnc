@@ -109,6 +109,12 @@ Command points recharge at 0.4 per second plus 0.6 per secured outpost. Each pow
 
 Additional barracks and factories can train in parallel. Shift-click a unit card to order up to five with your available funds. Each goes to the producer with the shortest remaining workload. The production bar stays available across build tabs. Click an order to find the site, use **›** to cycle jobs or **×** to cancel and refund one unit. Queued work is refunded before an active job.
 
+## Model hangar
+
+Choose **Model hangar** in the lobby to inspect the 25 unit and building models. Your faction determines the paint scheme. Drag to orbit, scroll or use **+ / −** to zoom and use the arrows or dropdown to switch models. Toggle **Motion** for a moving unit. The buildings run their machinery automatically. **Back** or **Esc** returns to your deployment settings.
+
+The battlefield camera also zooms closer. Infantry switch to the full rig details at close range.
+
 ## Controls
 
 | Action | Input |
@@ -160,11 +166,13 @@ npm run test:resources
 npm run test:mobile
 npm run test:launch
 npm run test:field
+npm run test:hangar
 ```
 
 The launch and field tests use Playwright Chromium by default. To use an installed Chrome browser, set the environment variable `CNC_BROWSER_CHANNEL` to `chrome` before running them. The field test exercises desktop and emulated touch controls across all three missions and writes review images to `output/playwright/field`.
 
 After changing models, run `npm run build:portraits` to regenerate `assets/portraits.webp` from the in-game meshes for both teams.
+The hangar test captures each model at 1536 × 960 in `output/playwright/closeups` and checks motion, framing, controls and deployment.
 
 ---
 

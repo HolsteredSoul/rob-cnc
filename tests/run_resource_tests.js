@@ -79,6 +79,41 @@ function run() {
   const game = createSandbox();
   loadGameScripts(game, { includeMain: false });
   const gameScene = new game.THREE.Scene();
+  const models = [
+    game.UnitModels.create('battle_tank','player'),
+    game.BuildingModels.create('command_center','enemy')
+  ];
+  const sharedMap = game.ModelGeometry.paintMap();
+  const lastRelease = events(sharedMap);
+  assert(sharedMap.userData.surfaceUsers >= 2,'rigid models should share one surface map');
+  game.SceneResources.disposeRoots([models[0]]);
+  assert(lastRelease() === 0,'removing one model must keep the other model texture resident');
+  game.SceneResources.disposeRoots([models[1]]);
+  assert(sharedMap.userData.surfaceUsers === 0 && lastRelease() === 1,'release the surface map after the last user');
+  const infantry = game.UnitModels.create('engineer','player');
+  const rig = infantry.userData;
+  const count = () => rig.kitParts.reduce((total,g) => total + g.drawRange.count,0);
+  game.UnitModels.infantryDetail(rig,60*60);
+  const distant = count();
+  game.UnitModels.infantryDetail(rig,38*38);
+  assert(distant === count(),'avoid toggling details between the two distance thresholds');
+  game.UnitModels.infantryDetail(rig,22*22);
+  assert(distant > 0 && count() > distant*2,'restore close-up infantry detail');
+  game.SceneResources.disposeRoots([infantry]);
+
+  const bay = game.BuildingModels.create('war_factory','player');
+  const preview = {mesh:bay,id:1,currentProduction:'light_tracks',productionProgress:.25};
+  const animate = () => game.Building.prototype.animateStructure.call(preview,.1,true);
+  animate();
+  const closed = bay.userData.doors[1].position.x;
+  preview.productionProgress = .95;
+  animate();
+  const opened = bay.userData.doors[1].position.x;
+  assert(opened > closed && bay.userData.doors[0].position.x === -opened,'factory doors should separate');
+  preview.currentProduction = null;
+  animate();
+  assert(bay.userData.doors[1].position.x < opened,'factory doors should return after production');
+  game.SceneResources.disposeRoots([bay]);
   const terrain = new game.Terrain(gameScene, 100, 100, 2, 'temperate');
   const oldGroundGeometry = terrain.groundMesh.geometry;
   const oldGroundMaterial = terrain.groundMesh.material;

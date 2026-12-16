@@ -10,6 +10,7 @@
     "build:portraits": "node tests/bake_portraits.js",
     "benchmark:entities": "node tests/benchmark_entities.js",
     "test:launch": "node tests/launch_page.js",
+    "test:hangar": "node tests/run_hangar.js",
     "test:field": "node tests/run_field_ui.js"
   }
 }

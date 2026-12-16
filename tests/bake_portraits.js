@@ -44,16 +44,7 @@ async function bake() {
         camera.position.set(-.85, infantry ? .32 : building ? .89 : .64, 1).setLength(50);
         camera.lookAt(0, 0, 0);
         camera.updateMatrixWorld();
-        model.updateMatrixWorld();
-        const bounds = new THREE.Box3(), vertex = new THREE.Vector3(), transform = new THREE.Matrix4();
-        model.traverseVisible(part => {
-          if (!part.isMesh) return;
-          transform.multiplyMatrices(camera.matrixWorldInverse, part.matrixWorld);
-          const positions = part.geometry.attributes.position;
-          for (let i = 0; i < positions.count; i++) {
-            bounds.expandByPoint(vertex.fromBufferAttribute(positions, i).applyMatrix4(transform));
-          }
-        });
+        const bounds = ModelGeometry.bounds(model, camera.matrixWorldInverse);
         const center = bounds.getCenter(new THREE.Vector3());
         const span = bounds.getSize(new THREE.Vector3());
         const extent = Math.max(span.x, span.y) * .53;

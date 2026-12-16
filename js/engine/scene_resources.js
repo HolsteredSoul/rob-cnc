@@ -32,7 +32,9 @@ class SceneResources {
 
     geometries.forEach((geometry) => geometry.dispose());
     materials.forEach((material) => material.dispose());
-    textures.forEach((texture) => texture.dispose());
+    textures.forEach((texture) => {
+      if (!texture.userData?.surfaceUsers) texture.dispose();
+    });
   }
 
   static removeAndDispose(scene, roots, preserve) {
